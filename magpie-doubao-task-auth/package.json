@@ -1,0 +1,40 @@
+{
+  "name": "magpie-doubao-task-auth",
+  "version": "0.1.0",
+  "description": "将豆包工作（Doubao Work）的订阅额度与云端沙箱工作任务接入 magpie 网关，支持图片/文件上传、长任务流式、澄清回填与产物拉取",
+  "type": "module",
+  "main": "./index.mjs",
+  "files": [
+    "index.mjs",
+    "lib",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "magpie",
+    "opencode",
+    "opencode-plugin",
+    "doubao",
+    "doubao-work",
+    "doubao-task",
+    "pod"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "os": [
+    "win32",
+    "darwin",
+    "linux"
+  ],
+  "magpie": {
+    "name": "豆包工作（任务增强版）",
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTQiIGZpbGw9IiMyYjZjZjYiLz48cGF0aCBkPSJNMTggMjRoMjBhOCA4IDAgMCAxIDggOHY4SDI2YTggOCAwIDAgMS04LTh6IiBmaWxsPSIjZmZmIiBvcGFjaXR5PSIuOTIiLz48Y2lyY2xlIGN4PSIzMCIgY3k9IjMyIiByPSIzIiBmaWxsPSIjMmI2Y2Y2Ii8+PGNpcmNsZSBjeD0iNDAiIGN5PSIzMiIgcj0iMyIgZmlsbD0iIzJiNmNmNiIvPjxwYXRoIGQ9Ik0xNCA0NGgzNiIgc3Ryb2tlPSIjZmZmIiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg==",
+    "maxConcurrency": 1,
+    "summary": {
+      "en": "Doubao Work & cloud-sandbox office tasks as magpie models: OpenAI-compatible chat/responses, 6h task dispatch, 200MB file uploads, clarification answer-back, and sandbox artifact retrieval.",
+      "zh": "把豆包工作订阅与云端沙箱工作任务接进 magpie：兼容 Chat/Responses、支持 6 小时任务派发、200MB 文件上传、10082 澄清回填与 10020 沙箱产物下载。"
+    }
+  }
+}
