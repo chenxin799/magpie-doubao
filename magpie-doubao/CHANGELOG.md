@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1 - 2026-12-06
+
+- **文档与元数据：把「调用豆包工作的云」讲清楚**。仓库根补上 README（之前 GitHub 首页是空的），主线改成「agent 发 OpenAI 请求 → 豆包云沙箱执行 → 结果回流」，配两条流程图（同步对话 / 异步长任务）；`description` 与 `magpie.summary` 同步重写为中英双语。功能代码未改动。
+
 ## 0.2.0 - 2026-12-06
 
 - **包名改为 `magpie-doubao`**（原 `magpie-doubao-task-auth`）：npm 包名、registry 条目、README / INSTALL / DELIVERY、网关的 import 路径与说明、发布脚本与 workflow 全部同步；本地插件目录同步改为 `magpie-doubao/`。仓库 `chenxin799/magpie-doubao`。

@@ -4,10 +4,10 @@
 
 # 🐟 magpie-doubao
 
-### Doubao Work chat and cloud-sandbox office tasks as magpie models.
+### Let an agent on the Magpie gateway call Doubao Work's cloud.
 
-**A provider plugin for the Magpie gateway.**<br>
-Doubao Work's subscription models and its remote office-sandbox task mode become ordinary OpenAI-compatible models, so a coding agent can call them through Magpie without the Doubao client installed.
+**A Doubao Work cloud-calling provider for the Magpie gateway.**<br>
+An agent sends one OpenAI request; Doubao Work runs it in its own cloud sandbox — up to 6 hours, files attached, clarification answered back, artifacts retrieved — with no desktop app and no macOS/Windows requirement.
 
 [![npm](https://img.shields.io/npm/v/magpie-doubao?color=111111&logo=npm&logoColor=white)](https://www.npmjs.com/package/magpie-doubao)
 [![downloads](https://img.shields.io/npm/dm/magpie-doubao?color=111111)](https://www.npmjs.com/package/magpie-doubao)
