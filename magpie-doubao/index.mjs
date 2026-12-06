@@ -292,6 +292,16 @@ export default async function DoubaoPodPlugin(input = {}) {
           async fetch(input_, init) {
             return chat(sessionFor(await getAuth()), input_, init)
           },
+          // Gateway integrations use this entry to observe decoded task events while
+          // retaining the exact same provider-owned session and exclusive queue.
+          async chat(input_, init) {
+            return chat(sessionFor(await getAuth()), input_, init)
+          },
+          // 模型目录走同一个账号会话，才能和对话共用它的 300 秒缓存
+          //（DesktopSession 的 catalog / catalogAt）。
+          async catalog() {
+            return sessionFor(await getAuth()).models()
+          },
         }
       },
 

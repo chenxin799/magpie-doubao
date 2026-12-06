@@ -1,8 +1,31 @@
-# magpie-doubao-task-auth
+<div align="center">
+
+<img src="icon.png" width="132" height="132" alt="magpie-doubao">
+
+# 🐟 magpie-doubao
+
+### Doubao Work chat and cloud-sandbox office tasks as magpie models.
+
+**A provider plugin for the Magpie gateway.**<br>
+Doubao Work's subscription models and its remote office-sandbox task mode become ordinary OpenAI-compatible models, so a coding agent can call them through Magpie without the Doubao client installed.
+
+[![npm](https://img.shields.io/npm/v/magpie-doubao?color=111111&logo=npm&logoColor=white)](https://www.npmjs.com/package/magpie-doubao)
+[![downloads](https://img.shields.io/npm/dm/magpie-doubao?color=111111)](https://www.npmjs.com/package/magpie-doubao)
+[![magpie](https://img.shields.io/badge/magpie-community%20plugin-blueviolet)](https://usemagpie.ai/docs/plugins)
+[![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
+[![platform](https://img.shields.io/badge/Windows%20%C2%B7%20macOS-x64-4F46E5)](#)
+
+**[核心能力](#核心能力)** &nbsp;·&nbsp; **[边界说明](#边界说明)** &nbsp;·&nbsp; **[测试与目录](#测试与目录)** &nbsp;·&nbsp; **[发布与提交约定](#发布与提交约定)**
+
+> **⚠️ Honest note — read this before installing.** This is an unofficial plugin against Doubao Work's private client protocol; an upstream change can break it without notice. **Task mode sends real requests to Doubao's servers**: `doubao_office_task: true` makes Doubao's cloud sandbox run commands and read the files you attach, on their infrastructure, charged to your account — it is not a local simulation. **Your vault account can be rate-limited or asked to verify**: Doubao sometimes responds with a verification challenge, and the plugin then refuses to keep hitting upstream until you clear it by hand in the browser; no retry loop will fix that. **The gateway writes to local disk**: task records, and an append-only event log of task progress, live under `~/.local/state/magpie-doubao-gateway` (or `$DOUBAO_GATEWAY_DATA`) until they age out. Credentials stay in the plugin's own vault and are never written to the gateway folder.
+
+</div>
 
 **无需安装豆包客户端，让底层 Agent 通过 magpie 网关调用豆包对话与云端沙箱任务模式。**
 
 基于 MIT 开源项目 [miaocell/magpie-doubao-work-auth](https://github.com/miaocell/magpie-doubao-work-auth) 构建，针对「底层 Agent 派发云端沙箱工作任务」补全了长连接传输、非图片附件上传、澄清回填与产物下载闭环。
+
+**使用前必须知道的边界**：本插件是豆包工作客户端私有协议的非官方接入，上游一改就可能失效。**任务模式会真机请求豆包服务器**——开了 `doubao_office_task: true`，命令是你的豆包云端沙箱里跑的，你附上的文件也上传到那边，用的是你的账号额度，不是本地模拟。**账号可能被风控**：豆包会要求人工验证，验证前插件不会继续打上游，重试没用，需要在浏览器里手动过掉。**网关会落盘**：任务记录与任务事件日志写在 `~/.local/state/magpie-doubao-gateway`（或 `$DOUBAO_GATEWAY_DATA`），按保留期自动清理；凭据只留在插件自己的保管库里，不写进网关目录。
 
 ## 核心能力
 
@@ -44,6 +67,27 @@ node --test "test/*.test.mjs"
 | `lib/ask-human.mjs` | `10082` 澄清问题抽取与选项回填构造 |
 | `lib/sandbox-files.mjs` | `10020` 产物解析、`/alice/message/get_file_url` 刷新与下载、`/alice/office/file_sync/get_files` 查询 |
 | `lib/lease.mjs` | 临时会话租约、崩溃兜底与任务延迟清理 |
+
+## 发布与提交约定
+
+发布由仓库根的 `.github/workflows/publish.yml` 完成：推送到 `main`（或手动 `workflow_dispatch`）时，`scripts/publish.mjs` 先拿 `package.json` 的版本号查 npm registry——
+
+- **已发布** → `publish=false`，后续所有步骤（两套测试、npm 发布、GitHub Packages 镜像）全部跳过。重复推 main 是空操作，不会失败。
+- **未发布**（`404`）→ `publish=true`，跑插件全套（`magpie-doubao/test/*.test.mjs`）与网关全套（`gateway/test/*.test.mjs`），任一失败即中止，绝不带着失败发布。
+- **查不到 / 网络错误** → 直接退出非 0，**不会**把「不确定」当成「未发布」，避免重复发布报错。
+
+本地可先跑门禁（不会真的发布）：
+
+```sh
+node scripts/publish.mjs
+```
+
+**提交信息格式**：后续 commit 统一用 `版本号: 一句话变更`，冒号前是这次改动对应的版本号。功能变更与 CI / 发布变更分开提交，例如：
+
+```
+0.2.0: 任务进度 SSE 与可回放事件日志
+ci: 对齐 squeeze 的发布工作流与门禁
+```
 
 ## 许可与致谢
 

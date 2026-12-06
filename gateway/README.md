@@ -1,6 +1,6 @@
 # Doubao gateway (Node)
 
-Zero-dependency local gateway for the `magpie-doubao-task-auth` plugin.
+Zero-dependency local gateway for the `magpie-doubao` plugin.
 It serves the plugin as an OpenAI-compatible API on `http://127.0.0.1:8080`,
 so any OpenAI-compatible client can use the Doubao Work subscription
 without Magpie installed.
@@ -9,7 +9,7 @@ without Magpie installed.
 
 ```sh
 # 1. Log in once (creates the plugin vault under ~/.config/magpie-doubao-work-auth/)
-magpie plugin add /path/to/magpie-doubao-task-auth
+magpie plugin add /path/to/magpie-doubao
 magpie plugin login doubao
 
 # 2. Start the gateway
@@ -25,6 +25,93 @@ node server.mjs
 - `GET /health` — `{ ok: true, account, uid }`
 - `GET /v1/models` — OpenAI model list (`doubao-<id>`, with name / rate / context)
 - `POST /v1/chat/completions` — OpenAI chat completions, stream and non-stream
+- `POST /v1/tasks` — submit an asynchronous office task; returns `202` and `{ id, status }`
+- `GET /v1/tasks/:id` — query status/result
+- `DELETE /v1/tasks/:id` — cancel if queued, or best-effort abort the local request if running
+- `GET /v1/tasks/:id/stream` — server-sent events for one task; closes on terminal state
+
+A task request uses the regular chat body (`model`, `messages`, optional
+`doubao_enable_sandbox` / `doubao_task_input`). Task mode is enabled by the
+endpoint. Results are accumulated and persisted locally. The gateway uses the
+same plugin loader and `chat()` SSE path as regular calls, so per-account
+serialization still applies. Task responses persist the decoded assistant
+body, progress updates, and 10020 artifact metadata. A 10082 clarification is
+stored as `clarification_required` with its `clarify_id` and questions; the task
+is not automatically resumed.
+
+Task requests run in a separate queue (lane) from normal conversations on the
+same account, so a long task no longer blocks a chat request that arrives after
+it. Within a lane requests stay strictly serial. The task lane keeps its own
+minimum gap between upstream requests, default 3 s, set by
+`DOUBAO_TASK_MIN_GAP_MS` (0 disables it). Upstream parallel task execution is
+still not implemented: `TaskStore` runs one task at a time.
+
+`GET /v1/models` reuses the plugin session's model catalog, which is cached for
+300 s on the session (`DesktopSession.models`). Chat and model listing therefore
+share one cache instead of hitting upstream separately. If a refresh fails the
+gateway serves the last good list; if there has never been one, it returns an
+error as before.
+
+On restart, persisted `queued` and `running` tasks become `interrupted` and are
+never automatically re-dispatched. Cancelling a running request only aborts the
+local request; the upstream may continue, so its stopped state is not claimed.
+Terminal records are pruned after `DOUBAO_TASK_RETENTION_DAYS` days (default 7,
+clamped to 1-365). Data is stored in `DOUBAO_GATEWAY_DATA` or
+`$XDG_STATE_HOME/magpie-doubao-gateway` (default `~/.local/state/...`) with
+owner-only directory/file permissions. The request body limit is configurable
+with `DOUBAO_GATEWAY_MAX_BODY_BYTES` (default 2 MiB, max 20 MiB).
+
+### Task event stream
+
+`GET /v1/tasks/:id/stream` opens one SSE connection and pushes every event for
+that task, then ends the response by itself once the task reaches a terminal
+state (`succeeded`, `failed`, `cancelled`, `interrupted`,
+`clarification_required`). A client that connects late still gets everything
+that already happened: the handler replays the event log before forwarding live
+events, ordered by `seq`.
+
+Each frame is `event: task` with one JSON `data` line. Every event carries
+`seq`, `at` (ISO timestamp), `task_id` and `type`:
+
+```
+event: task
+data: {"seq":3,"at":"2026-12-06T06:05:34.131Z","task_id":"...","type":"progress","progress":["步骤 1"]}
+```
+
+`type` is one of `status` (`{ status, started_at? }`), `progress`
+(`{ progress }`), `artifacts` (`{ artifacts }`), `clarification`
+(`{ clarification }`), `cancellation` (`{ cancellation }`), or `terminal`
+(`{ status, result? | error? | clarification? | cancellation? }`). `progress`
+and `artifacts` are full snapshots, so the last one you receive is always the
+current value. The server sends `: keepalive` every 15 s.
+
+**Disconnecting the stream does not cancel the task.** The task keeps running in
+the store's queue; use `DELETE /v1/tasks/:id` to stop it.
+
+### Event log
+
+Every task event is also appended to a JSONL file under
+`$DOUBAO_GATEWAY_DATA/events/<task-id>.jsonl`, one event per line, scrubbed with
+the same rules as task results (tokens, signatures, cookies). That log is what
+makes progress survive a restart: on startup the gateway folds the log back into
+each task record, so `GET /v1/tasks/:id` and the stream endpoint both show
+progress recorded before the process died. A running task still becomes
+`interrupted` and is never re-dispatched.
+
+Each log rotates once at `DOUBAO_GATEWAY_EVENT_LOG_BYTES` (default 1 MiB, max
+256 MiB): the current file is renamed to `<task-id>.jsonl.1` and a fresh one is
+started, so a task keeps at most two generations. Logs are deleted together with
+their task record by the retention prune. Permissions are `0600` for files and
+`0700` for the directory, matching the task files.
+
+If the log cannot be written, the task itself still completes and its record is
+still persisted; only replay and `GET` recovery lose progress for that run.
+
+The optional MCP stdio server exposes `doubao_submit_task`, `doubao_get_task`,
+and `doubao_cancel_task`. Run it beside the HTTP gateway with
+`node mcp-stdio.mjs`; `DOUBAO_GATEWAY_URL` selects a non-default gateway URL.
+It communicates with the running gateway rather than loading another plugin
+session, so it shares the gateway's account/session serialization.
 
 ## Examples
 
@@ -49,6 +136,24 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'content-type: application/jso
 
 Extra request fields (top level or in `extra_body`): `doubao_office_task`,
 `doubao_enable_sandbox`, `doubao_task_input`.
+
+## Environment variables
+
+Every knob, with the value used when the variable is unset.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `PORT` | `8080` | Listen port (`127.0.0.1` always). |
+| `DOUBAO_UID` | first vault account | Which vault account to serve. |
+| `DOUBAO_WORK_VAULT` | plugin's own default | Vault directory the plugin reads credentials from. |
+| `DOUBAO_WORK_CACHE` | plugin's own default | Where conversation-lease records live (cleanup bookkeeping). |
+| `DOUBAO_GATEWAY_DATA` | `$XDG_STATE_HOME/magpie-doubao-gateway` (≈ `~/.local/state/…`) | Task records and the event log. |
+| `DOUBAO_GATEWAY_MAX_BODY_BYTES` | 2 MiB (max 20 MiB) | Request body limit; larger bodies get `413`. |
+| `DOUBAO_GATEWAY_EVENT_LOG_BYTES` | 1 MiB (max 256 MiB) | Per-task event log size before it rotates once. |
+| `DOUBAO_TASK_RETENTION_DAYS` | 7 (1–365) | How long finished task records and logs are kept. |
+| `DOUBAO_TASK_MIN_GAP_MS` | 3000 | Minimum gap between task-lane upstream requests; `0` disables it. |
+| `DOUBAO_MIN_GAP_MS` | 0 | Same, for the normal-chat lane. |
+| `DOUBAO_GATEWAY_URL` | `http://127.0.0.1:$PORT` | Gateway address the MCP stdio server talks to. |
 
 ## Notes
 

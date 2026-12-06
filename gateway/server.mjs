@@ -1,7 +1,7 @@
 /**
  * Doubao gateway (Node, zero external dependencies).
  *
- * Serves the magpie-doubao-task-auth plugin as a local OpenAI-compatible
+ * Serves the magpie-doubao plugin as a local OpenAI-compatible
  * gateway on http://127.0.0.1:8080 :
  *   GET  /health
  *   GET  /v1/models
@@ -21,10 +21,12 @@
  *   doubao_task_input: {...}   -> task_input_json passthrough
  */
 import { createServer } from 'node:http'
-import { Readable } from 'node:stream'
-import plugin from '../magpie-doubao-task-auth/index.mjs'
-import { DesktopSession } from '../magpie-doubao-task-auth/lib/session.mjs'
-import { listAccounts, loadAccount } from '../magpie-doubao-task-auth/lib/vault.mjs'
+import plugin from '../magpie-doubao/index.mjs'
+import { listAccounts, loadAccount } from '../magpie-doubao/lib/vault.mjs'
+import { TaskStore } from './tasks.mjs'
+import { createTaskRunner } from './task-runner.mjs'
+import { createCatalog } from './catalog.mjs'
+import { createGateway } from './routes.mjs'
 
 const HOST = '127.0.0.1'
 const PORT = Number(process.env.PORT || 8080)
@@ -43,68 +45,15 @@ const doubao = await plugin({})
 const binding = { version: 1, uid: acct.uid, source: 'cookie', bot: acct.bot || '' }
 const loader = await doubao.auth.loader(async () => ({ type: 'api', key: JSON.stringify(binding) }))
 
-// A second session for the model catalog (same vault account).
-const catalogSession = new DesktopSession(
-  { uid: acct.uid, name: acct.name, bot: acct.bot || '', profile: 'pasted' },
-  { importer: async () => ({ profile: 'pasted', cookies: acct.cookies, clientInfo: acct.clientInfo, clientVersion: acct.clientVersion }) },
-)
+// 模型目录跟着插件的账号会话走，复用它的 300 秒缓存（见 catalog.mjs）。
+const catalog = createCatalog(() => loader.catalog())
 
-function sendJson(res, status, obj) {
-  const body = JSON.stringify(obj)
-  res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) })
-  res.end(body)
-}
+const runTask = createTaskRunner(loader)
 
-async function readBody(req) {
-  const chunks = []
-  for await (const chunk of req) chunks.push(chunk)
-  const text = Buffer.concat(chunks).toString('utf8')
-  return text ? JSON.parse(text) : {}
-}
+const taskStore = new TaskStore({ run: runTask })
+await taskStore.ready
 
-const server = createServer(async (req, res) => {
-  try {
-    const url = new URL(req.url, `http://${req.headers.host}`)
-    if (req.method === 'GET' && url.pathname === '/health') {
-      return sendJson(res, 200, { ok: true, account: acct.name, uid: acct.uid })
-    }
-    if (req.method === 'GET' && url.pathname === '/v1/models') {
-      const catalog = await catalogSession.models(undefined, false)
-      const data = [...catalog.entries()].map(([id, m]) => ({
-        id: `doubao-${id}`,
-        object: 'model',
-        created: 0,
-        owned_by: 'doubao',
-        name: m.name,
-        rate: m.rate ?? m.rateText ?? null,
-        context: m.context ?? null,
-      }))
-      return sendJson(res, 200, { object: 'list', data })
-    }
-    if (req.method === 'POST' && url.pathname === '/v1/chat/completions') {
-      const body = await readBody(req)
-      const upstream = await loader.fetch('https://www.doubao.com/v1/chat/completions', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      const headers = { 'content-type': upstream.headers.get('content-type') || 'application/json' }
-      res.writeHead(upstream.status, headers)
-      if (upstream.body) {
-        // Stream the upstream body through (SSE or JSON alike).
-        Readable.fromWeb(upstream.body).pipe(res)
-      } else {
-        res.end()
-      }
-      return
-    }
-    return sendJson(res, 404, { error: { message: 'not found', type: 'not_found' } })
-  } catch (error) {
-    console.error('[gateway]', error?.message || error)
-    if (!res.headersSent) sendJson(res, 502, { error: { message: String(error?.message || error).slice(0, 500), type: 'gateway_error' } })
-    else res.end()
-  }
-})
+const server = createServer(createGateway({ store: taskStore, load: loader, account: acct, models: catalog }))
 
 server.listen(PORT, HOST, () => {
   console.log(`gateway listening on http://${HOST}:${PORT}`)

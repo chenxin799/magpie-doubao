@@ -1,4 +1,4 @@
-# 安装指南 — magpie-doubao-task-auth + Node 网关
+# 安装指南 — magpie-doubao + Node 网关
 
 两个用法二选一：**A. Magpie 网关**（推荐，官方用法）或 **B. Node 网关**
 （本机直连插件，不用装 Magpie）。
@@ -7,7 +7,7 @@
 
 - Node.js ≥ 20（`node --version`）
 - 一个已登录豆包工作的账号（订阅或免费体验均可）
-- 插件代码：`magpie-doubao-task-auth/`（本包内）
+- 插件代码：`magpie-doubao/`（本包内）
 
 ## A. Magpie 网关
 
@@ -17,7 +17,7 @@ curl -fsSL https://usemagpie.ai/install.sh | sh
 magpie --version
 
 # 2. 添加插件（本地目录版；或用 GitHub 版 github:miaocell/magpie-doubao-work-auth）
-magpie plugin add ./magpie-doubao-task-auth
+magpie plugin add ./magpie-doubao
 
 # 3. 登录（任选其一；Linux 只能用粘贴 Cookie）
 magpie plugin login doubao
@@ -50,7 +50,7 @@ curl http://127.0.0.1:3425/v1/chat/completions -H 'content-type: application/jso
 
 ```sh
 # 1. 先用 Magpie 登录一次，生成保管库（只需要这一次）
-magpie plugin add ./magpie-doubao-task-auth
+magpie plugin add ./magpie-doubao
 magpie plugin login doubao
 
 # 2. 启动网关
@@ -74,7 +74,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H 'content-type: application/jso
 ## 插件测试
 
 ```sh
-cd magpie-doubao-task-auth
+cd magpie-doubao
 node --test "test/*.test.mjs"
 # 期望：292 通过，0 失败
 ```

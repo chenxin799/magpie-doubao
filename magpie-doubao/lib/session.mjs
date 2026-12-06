@@ -52,17 +52,29 @@ export function userAgentFor(path, body) {
 // 所以这里宁可等久一点，也不要在冷却期内反复试探。
 const CHALLENGE_COOLDOWN = 5 * 60_000
 
+/** 异步任务用的排队域。exclusive() 不写第二个参数就是普通对话所在的那个域。 */
+export const TASK_LANE = 'task'
+const DEFAULT_LANE = 'default'
+
 /**
  * 两次对话请求之间的最小间隔。
  *
- * **默认 0（不限制）**——真实用户不会一秒打一次，人手问一句要几十秒，
+ * 普通对话：**默认 0（不限制）**——真实用户不会一秒打一次，人手问一句要几十秒，
  * 插件自己限速纯属多余，还会拖慢正常对话。
  *
  * 这个开关是给调试和批量验证用的：那种场景才会一秒连着发好几个请求，
  * 而密集请求正是豆包风控最敏感的特征，一旦进验证状态要等很久才恢复。
  * 调试验证时设 `DOUBAO_MIN_GAP_MS=10000` 之类，强制自己放慢。
+ *
+ * 任务域单独算：任务都是脚本一次接一次提交的，没有「人手」那层天然间隔，
+ * 所以默认留 3 秒（`DOUBAO_TASK_MIN_GAP_MS` 可改，设 0 表示不限制）。
  */
-function minGapMs() {
+function minGapMs(lane) {
+  if (lane === TASK_LANE) {
+    const task = Number(process.env.DOUBAO_TASK_MIN_GAP_MS)
+    if (Number.isFinite(task) && task >= 0) return task
+    return 3_000
+  }
   const raw = Number(process.env.DOUBAO_MIN_GAP_MS)
   if (Number.isFinite(raw) && raw > 0) return raw
   return 0
@@ -159,7 +171,13 @@ export class DesktopSession {
     this.readyAt = 0
     // 串行化：同一账号同一时刻只跑一个对话请求。
     // 并发打上游既容易触发风控，也会让会话清理错乱。
-    this.queue = Promise.resolve()
+    //
+    // 分两个排队域：普通对话走 default，异步任务走 task。两域各有自己的
+    // 队尾与最小间隔，互不阻塞——一个跑 20 秒的任务不该把后到的对话堵在后面。
+    // 域内仍然是严格串行，同一条 SSE 流内部的语义也没有任何变化。
+    this.lanes = new Map()
+    // inFlight / lastRequestAt 是全账号视角的计数与时刻（跨域），
+    // 任务域的最小间隔也从这里取，保证两域交替发请求时整体不至于太密。
     this.inFlight = 0
     // 被豆包要求人工验证后，一段时间内不再打上游。
     // 风控是按账号+出口 IP 记的，验证没过之前每多打一次都可能让解除时间推后。
@@ -204,18 +222,19 @@ export class DesktopSession {
   }
 
   /**
-   * 排队执行一个对话请求，保证同账号串行，并强制两次请求之间的最小间隔。
+   * 排队执行一个对话请求，保证同账号同域串行，并强制两次请求之间的最小间隔。
    *
-   * 最小间隔是为了防「短时间内连着打」——那正是豆包风控最敏感的行为模式。
-   * 人手在网页上问一句要几十秒，而脚本（尤其是自动化测试）经常一秒一次，
-   * 连续几次就会被打进验证状态，恢复要等很久。
+   * 域（lane）默认是普通对话那一个；异步任务传 TASK_LANE 走另一个域。
+   * 两个域互不阻塞，但都记在同一个 lastRequestAt 上——间隔是「这个账号连着
+   * 往外发了多密」，跨域看才不会被两个域各自算一遍绕过去。
    *
-   * 默认 3 秒：正常人连着追问也不会比这更快，不影响体验；
-   * 需要更保守可以设 DOUBAO_MIN_GAP_MS。
+   * 任务域的最小间隔默认 3 秒：任务由脚本连续提交，没有正常对话那种天然间隔，
+   * 而密集请求正是豆包风控最敏感的特征。见 minGapMs()。
    */
-  async exclusive(task) {
-    const run = this.queue.then(async () => {
-      const gap = minGapMs()
+  async exclusive(task, lane = DEFAULT_LANE) {
+    const tail = this.lanes.get(lane) ?? Promise.resolve()
+    const run = tail.then(async () => {
+      const gap = minGapMs(lane)
       const wait = (this.lastRequestAt ?? 0) + gap - Date.now()
       if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
       this.inFlight++
@@ -226,8 +245,8 @@ export class DesktopSession {
         this.lastRequestAt = Date.now()
       }
     })
-    // 无论成败都要放行下一个，否则一次失败会把队列永久堵死
-    this.queue = run.then(() => undefined, () => undefined)
+    // 无论成败都要放行本域的下一个，否则一次失败会把该域永久堵死
+    this.lanes.set(lane, run.then(() => undefined, () => undefined))
     return run
   }
 

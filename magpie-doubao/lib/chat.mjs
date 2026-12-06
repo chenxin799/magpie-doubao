@@ -10,7 +10,7 @@ import { prepareRequest, upstreamBody, decodeReply } from './protocol.mjs'
 import { readDoubao } from './stream.mjs'
 import { selectModel } from './models.mjs'
 import { ProviderError, errorResponse } from './errors.mjs'
-import { BASE } from './session.mjs'
+import { BASE, TASK_LANE } from './session.mjs'
 import { ConversationLease } from './lease.mjs'
 import { openVerifyWindow, autoWindowEnabled, verifyHint } from './verify.mjs'
 import { ConversationRegistry, conversationKey } from './context.mjs'
@@ -220,9 +220,11 @@ export async function chat(session, input, init = {}) {
       .filter((b) => b.block_type === 10000)
       .reduce((n, b) => n + (b.content?.text_block?.text?.length ?? 0), 0)
 
-    // 串行：同一账号同一时刻只跑一个对话会话。
+    // 串行：同一账号同一域同一时刻只跑一个对话会话。
     // 并发打上游既容易触发风控，也会让会话清理互相干扰。
     // 锁只覆盖「建会话 + 拿到响应头」，读流时不占锁，否则一个长回复会把队列堵死。
+    // 任务走独立的 task 域：它一跑就是几十秒到几分钟，留在默认域里会把
+    // 同账号后到的普通对话一路堵到任务结束。
     // taskMode 标记落盘：进程若在任务中途被杀，下次 begin() 见到标记就知道
     // 这条记录属于服务端可能仍在跑的任务，不能按普通记录立刻删。
     lease = new ConversationLease(session, upstream, { taskMode: prepared.taskMode })
@@ -230,7 +232,7 @@ export async function chat(session, input, init = {}) {
       await lease.begin()
       mark('leaseBegin')
       return session.request('/chat/completion', upstream, signal, {}, { Accept: 'text/event-stream' }, timeoutMs)
-    })
+    }, prepared.taskMode ? TASK_LANE : undefined)
     mark('upstreamHeaders')
 
     const onAskHuman = typeof init?.onAskHuman === 'function'
@@ -263,7 +265,8 @@ export async function chat(session, input, init = {}) {
           // observe 是 async 的：归属校验失败 / 落盘失败必须抛进流的错误路径，
           // 不能留下未处理的 rejection（Node >=20 默认据此终止进程）。
           await lease.observe(event, data)
-          // 记下会话 id 与本轮的进度，下一轮同样的前缀就能接着用这个会话。
+          if (typeof init?.onTaskEvent === 'function') await init.onTaskEvent(event, data)
+          // 记下会话 id 与本轮的进度，下一轮同样的前缀就能接着用这个会话——
           // 每轮结束都写一次：中途断开也能保住已经拿到的 id。
           if (event === 'SSE_ACK') {
             const id = String(data?.ack_client_meta?.conversation_id ?? '')

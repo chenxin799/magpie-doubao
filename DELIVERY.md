@@ -1,6 +1,6 @@
-# 交付清单 — magpie-doubao-task-auth（任务增强版，v0.1.0）
+# 交付清单 — magpie-doubao（任务增强版，v0.1.0）
 
-交付日期：2026-12-05。交付物：`magpie-doubao-task-auth/`（插件）、
+交付日期：2026-12-05。交付物：`magpie-doubao/`（插件）、
 `gateway/`（Node 网关）、`INSTALL.md`、`DELIVERY.md`（本文件）。
 完整审计见 `../AUDIT.md`（§1–§12）。
 

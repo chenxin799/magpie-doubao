@@ -14,6 +14,23 @@ import { join } from 'node:path'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/**
+ * 「两路并行」的耗时判据。
+ *
+ * 并行这个事实由 counter.maxActive() === 2 直接断言——它证明的是两路请求真的
+ * 同时在途，而不是靠秒表推断出来的。耗时断言只用来兜「实现退回了串行」：
+ * 串行下这两路必然 ≥ 2 × REQUEST_DELAY_MS = 400ms，所以上界取串行下界的
+ * PARALLEL_BUDGET_RATIO（0.95 倍 = 380ms），比串行下界小，但比理论并行耗时
+ * （约一轮 200ms）宽出近一倍。
+ *
+ * 阈值不能贴着 200ms 取：这台机器 load average 4.89（4 核）时实测到过 334ms，
+ * 那是 timer 抖动和调度延迟，不是并行失效。按串行下界的比例取，
+ * 高的机器上也不会因为抖动误报。
+ */
+const REQUEST_DELAY_MS = 200
+const PARALLEL_BUDGET_RATIO = 0.95
+const PARALLEL_BUDGET_MS = REQUEST_DELAY_MS * 2 * PARALLEL_BUDGET_RATIO
+
 /** 造一个带并发计数的假 fetcher：每路请求都先等 delay 再回包 */
 function countingFetcher(routes, delay) {
   let active = 0
@@ -73,14 +90,15 @@ test('(1) initialize 并行发身份与 launch：两路请求重叠，总耗时�
   const counter = countingFetcher([
     ['/passport/account/info/v2/', () => Response.json({ code: 0, data: { user_id_str: '123456', screen_name: 'Tester' } })],
     ['/alice/user/launch', () => Response.json({ code: 0, data: { assistant_bot_id: '777', country: 'CN', config: { web_id: '123456789', ttwid: 'ttwid-1' } } })],
-  ], 200)
+  ], REQUEST_DELAY_MS)
   const session = new DesktopSession({ uid: '123456', bot: '777' }, { fetcher: counter.fetcher, importer })
   const started = Date.now()
   await session.initialize()
   const elapsed = Date.now() - started
-  // 串行要 ≥400ms；并行约 200ms。两路都发过，且同一时刻在跑。
-  assert.ok(elapsed < 320, `并行应约 200ms，实际 ${elapsed}ms`)
+  // 「确实并行」的主判据是下一行：两路请求同一时刻在途。这里的耗时只兜
+  // 「退回串行」——串行必定 ≥ 2 × 200 = 400ms，上界 0.95 倍即 380ms。
   assert.equal(counter.maxActive(), 2, '两路请求应同时在途')
+  assert.ok(elapsed < PARALLEL_BUDGET_MS, `并行应约 ${REQUEST_DELAY_MS}ms（串行下界 ${REQUEST_DELAY_MS * 2}ms），实际 ${elapsed}ms`)
   assert.equal(session.uid, '123456')
   assert.equal(session.bot, '777')
   assert.equal(session.name, 'Tester')
@@ -100,15 +118,16 @@ test('(2) models 并行发 brief_list 与 /chat：两路重叠，且目录缓存
       `<html><script>window.__SSR__ = ${JSON.stringify(officeMenu([{ key: 'person-qwen4-max', name: 'Qwen 4 Max' }]))};</script></html>`,
       { headers: { 'content-type': 'text/html' } },
     )],
-  ], 200)
+  ], REQUEST_DELAY_MS)
   const session = new DesktopSession({ uid: '123456', bot: '777' }, { fetcher: counter.fetcher, importer })
   await session.initialize()
   const callsBefore = counter.calls.length
   const started = Date.now()
   const catalog = await session.models(undefined, true)
   const elapsed = Date.now() - started
-  assert.ok(elapsed < 320, `并行应约 200ms，实际 ${elapsed}ms`)
+  // 与上一项同理：maxActive 证明两路同时在途，耗时只用来兜串行回退。
   assert.equal(counter.maxActive(), 2, '两路请求应同时在途')
+  assert.ok(elapsed < PARALLEL_BUDGET_MS, `并行应约 ${REQUEST_DELAY_MS}ms（串行下界 ${REQUEST_DELAY_MS * 2}ms），实际 ${elapsed}ms`)
   // 两份来源并集：brief 给 DeepSeek，SSR 给 Qwen，基线也在并集里
   assert.ok(catalog.has('deepseek-v4-1-flash'), 'brief_list 的模型应在目录里')
   assert.ok(catalog.has('qwen4-max'), 'SSR 的模型应在目录里')
