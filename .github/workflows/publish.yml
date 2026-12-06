@@ -1,0 +1,75 @@
+name: publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish to npm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # --- npmjs.com (the real, installable package; unscoped name) ---
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+
+      # Publish only if package.json's version is not already on npm.
+      # The gate itself fails the job (never sets publish=false) if npm cannot
+      # be queried, so every step below is skipped rather than half-run.
+      - name: Decide whether to publish
+        id: gate
+        run: node scripts/publish.mjs
+
+      # The package has no runtime dependencies (zero-dependency, Node built-ins
+      # only), so unlike squeeze there is nothing to npm-install before testing.
+      # Both suites run: the plugin's (the published artifact) and the gateway's
+      # (a separate app in the same repo). Either one failing blocks the publish.
+      - name: Test plugin
+        if: steps.gate.outputs.publish == 'true'
+        run: node --test "$GITHUB_WORKSPACE/magpie-doubao/test/"*.test.mjs
+      - name: Test gateway
+        if: steps.gate.outputs.publish == 'true'
+        run: node --test "$GITHUB_WORKSPACE/gateway/test/"*.test.mjs
+
+      - name: Publish to npmjs
+        if: steps.gate.outputs.publish == 'true'
+        working-directory: magpie-doubao
+        run: npm publish --registry=https://registry.npmjs.org
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      # --- GitHub Packages (scoped mirror, so the repo's Packages tab is populated) ---
+      # GitHub Packages only accepts scoped names, so we publish a copy repacked as
+      # @<owner>/<name>. This is a mirror only; the real package stays unscoped on npm.
+      - name: Repack as scoped mirror
+        if: steps.gate.outputs.publish == 'true'
+        working-directory: magpie-doubao
+        run: |
+          mkdir ghp-mirror
+          npm pack --pack-destination ghp-mirror
+          cd ghp-mirror
+          tar xzf *.tgz
+          cd package
+          node -e "const f='package.json',p=require('./'+f);p.name='@${{ github.repository_owner }}/'+p.name;p.publishConfig={registry:'https://npm.pkg.github.com'};require('fs').writeFileSync(f,JSON.stringify(p,null,2))"
+      - name: Publish to GitHub Packages
+        if: steps.gate.outputs.publish == 'true'
+        working-directory: magpie-doubao/ghp-mirror/package
+        run: |
+          echo "@${GITHUB_REPOSITORY_OWNER}:registry=https://npm.pkg.github.com" > .npmrc
+          echo "//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}" >> .npmrc
+          npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
