@@ -6,7 +6,7 @@
     "doubao"
   ],
   "summary": {
-    "en": "Doubao Work's cloud agent, called by a magpie gateway agent: the plugin puts Doubao Work's models and its cloud-sandbox office task mode on an OpenAI-compatible surface, and the bundled gateway adds the async task API an agent needs (submit and return at once, poll or subscribe, cancel). Not a local simulation: every task runs in Doubao's own cloud sandbox, charged to your subscription, for up to 6 hours, with clarification answer-back and 10020 artifact retrieval. Differs from the listed doubao-work entry, which drives the desktop app on macOS/Windows: this calls Doubao Work's private HTTPS endpoints directly on any platform. Unofficial; upstream can break it, and an account may be asked to verify by hand.",
-    "zh": "Doubao Work's cloud sandbox, called by an agent on the Magpie gateway: OpenAI-compatible chat/responses, office tasks up to 6 hours with clarification answer-back and artifact retrieval, uploads up to 200MB, and an async task API (submit, query, cancel, SSE progress). Tasks run in Doubao's own cloud sandbox, billed to your subscription."
+    "en": "Doubao Work's cloud sandbox as magpie models: OpenAI-compatible chat/responses, image and file uploads up to 200MB, and office tasks dispatched to Doubao's cloud sandbox for up to 6 hours, with 10082 clarification answer-back and 10020 artifact retrieval. Also ships a local gateway adding an async task API (submit, query, cancel, SSE progress, on-disk event log) so an agent can hand off long work without holding the connection.",
+    "zh": "把豆包工作的云端沙箱接成 magpie 模型：OpenAI 兼容 chat/responses，图片与最大 200MB 文件上传，办公任务派到豆包云端沙箱最长 6 小时，支持 10082 澄清回填与 10020 产物拉取。另附带本地网关，提供异步任务 API（提交、查询、取消、SSE 进度、落盘事件日志），agent 可以把长任务交出去而不用一直挂着连接。"
   }
 }
