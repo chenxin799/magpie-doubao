@@ -155,13 +155,42 @@ node --test "gateway/test/"*.test.mjs         # gateway, 31
 
 ## 🚢 Publishing
 
-Pushing to `main` publishes automatically (`.github/workflows/publish.yml`). `scripts/publish.mjs` asks npm for the `package.json` version first:
+Pushing to `main` publishes automatically (`.github/workflows/publish.yml`). A release is a version bump **and** a changelog entry; the pipeline refuses to publish a bump that forgets either.
 
-- **already published** → skip everything; another push to `main` is a no-op.
-- **not published** → run both suites (any failure aborts) → `npm publish` → repack as `@<owner>/magpie-doubao` for GitHub Packages.
-- **cannot be asked / network error** → exit non-zero; "unknown" is never treated as "not published".
+**The gate** (`scripts/publish.mjs`) runs before any network call is spent, so a bad bump fails in seconds instead of shipping:
 
-To ship a release, bump `version` in `magpie-doubao/package.json` and push `main`. Commit messages use `version: one-line change`, with `ci:` for pipeline-only changes.
+- **Metadata** — `description`, `magpie.name`, `magpie.summary.en` must be present and free of CJK characters, and `zh` must be present too. (A half-translated `description` shipped in 0.2.0 — this is the guard for it.)
+- **Changelog** — the newest `##` heading in `CHANGELOG.md` must name the `package.json` version.
+- **Files** — every relative link in the package README must be covered by `files`, or the tarball would ship a link to a file it does not contain.
+- **Registry** — only `200` (already published → skip everything) and `404` (publish) are answers. A `5xx`, a rate-limit or a network error exits non-zero: "unknown" is never treated as "not published", because that turns a blip into a duplicate publish.
+
+**The pipeline**, once the gate says publish:
+
+1. both suites — plugin (292) and gateway (31); any failure aborts before anything is published;
+2. `npm pack --dry-run --json` and a check that the tarball matches `files` exactly — nothing missing, nothing from `test/` or `assets/` sneaking in;
+3. `npm publish` to npmjs;
+4. repack as `@<owner>/magpie-doubao` for the repo's Packages tab.
+
+Run the gate locally any time; it never publishes:
+
+```sh
+node scripts/publish.mjs
+```
+
+Releasing:
+
+```sh
+# 1) bump the version
+node -e 'const f="magpie-doubao/package.json",fs=require("fs"),p=JSON.parse(fs.readFileSync(f));p.version="0.2.3";fs.writeFileSync(f,JSON.stringify(p,null,2)+"\n")'
+
+# 2) add the changelog heading — the gate compares it to the version
+#    ## 0.2.3 - YYYY-MM-DD
+
+# 3) verify, then push
+node scripts/publish.mjs && git commit -am "0.2.3: <one-line change>" && git push
+```
+
+Commit messages use `version: one-line change`; pipeline-only changes use `ci:` and skip the publish path entirely because the version does not move.
 
 ## 📄 License
 

@@ -29,6 +29,11 @@ jobs:
       # Publish only if package.json's version is not already on npm.
       # The gate itself fails the job (never sets publish=false) if npm cannot
       # be queried, so every step below is skipped rather than half-run.
+      #
+      # The gate also checks what a bump silently gets wrong, before any
+      # network call: metadata present and English (not the half-translated
+      # description 0.2.0 shipped), the changelog heading naming this version,
+      # and every README link inside `files`.
       - name: Decide whether to publish
         id: gate
         run: node scripts/publish.mjs
@@ -43,6 +48,27 @@ jobs:
       - name: Test gateway
         if: steps.gate.outputs.publish == 'true'
         run: node --test "$GITHUB_WORKSPACE/gateway/test/"*.test.mjs
+
+      # Fail here rather than publish a tarball whose `files` white-list misses
+      # something the README links to. Cheap, and it is the mistake that shipped
+      # CHANGELOG.md out of the package in the first place.
+      - name: Check packed contents
+        if: steps.gate.outputs.publish == 'true'
+        working-directory: magpie-doubao
+        run: |
+          node -e '
+            const { execSync } = require("node:child_process")
+            const fs = require("node:fs")
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
+            const out = JSON.parse(execSync("npm pack --dry-run --json", { encoding: "utf8" }))[0]
+            const packed = new Set(out.files.map((f) => f.path))
+            const want = pkg.files.map((f) => f.replace(/^\.\//, ""))
+            const missing = want.filter((w) => ![...packed].some((p) => p === w || p.startsWith(w.replace(/\/$/, "") + "/")))
+            const unwanted = [...packed].filter((p) => /^(?:test|assets)\/|^test\./.test(p))
+            if (missing.length) { console.error("files white-list lists these but the tarball lacks them: " + missing.join(", ")); process.exit(1) }
+            if (unwanted.length) { console.error("tarball carries files it should not: " + unwanted.join(", ")); process.exit(1) }
+            console.log("tarball has " + packed.size + " files, all listed in files, none from test/ or assets/")
+          '
 
       - name: Publish to npmjs
         if: steps.gate.outputs.publish == 'true'
