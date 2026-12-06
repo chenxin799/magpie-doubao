@@ -51,7 +51,7 @@
     "maxConcurrency": 1,
     "summary": {
       "en": "Doubao Work's cloud sandbox, called by a magpie gateway agent: OpenAI-compatible chat/responses, office tasks up to 6 hours with clarification answer-back and artifact retrieval, uploads up to 200MB, and an async task API (submit, query, cancel, SSE progress). Tasks run in Doubao's own cloud sandbox, billed to your subscription.",
-      "zh": "给 magpie 网关里的 agent 调用豆包工作的云：OpenAI 兼容 chat/responses，云端沙箱办公任务最长 6 小时，支持 10082 澄清回填与产物拉取，最大 200MB 文件上传，并提供异步任务 API（提交、查询、取消、SSE 进度）。任务跑在豆包自己的云沙箱里，扣订阅额度。"
+      "zh": "Doubao Work's cloud sandbox, called by an agent on the Magpie gateway: OpenAI-compatible chat/responses, office tasks up to 6 hours with clarification answer-back and artifact retrieval, uploads up to 200MB, and an async task API (submit, query, cancel, SSE progress). Tasks run in Doubao's own cloud sandbox, billed to your subscription."
     }
   }
 }
