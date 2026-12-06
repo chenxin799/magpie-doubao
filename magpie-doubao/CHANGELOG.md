@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2 - 2026-12-06
+
+- **元数据全部改英文**：`description` 用英文一句话说明「agent 通过 magpie 调用豆包工作的云」；`magpie.name` 与 registry 的 `name` 改为 `Doubao Work (Task)`；`magpie.summary.en` 与 registry `summary.en` 以此为唯一口径，`zh` 保留中文。README 保持全英文。功能代码未改动。
+
 ## 0.2.1 - 2026-12-06
 
 - **文档与元数据：把「调用豆包工作的云」讲清楚**。仓库根补上 README（之前 GitHub 首页是空的），主线改成「agent 发 OpenAI 请求 → 豆包云沙箱执行 → 结果回流」，配两条流程图（同步对话 / 异步长任务）；`description` 与 `magpie.summary` 同步重写为中英双语。功能代码未改动。
