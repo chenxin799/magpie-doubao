@@ -98,6 +98,10 @@ export class TaskStore {
     this.pruneIntervalMs = pruneEvery
     // 排队请求体占的字节数，submit() 时加、任务开始 / 取消 / 失败时减。
     this.queuedBytes = 0
+    // 已通过深度检查、但还没推进队列的提交数。submit() 的检查与 push 之间隔着
+    // 两次 await，并发提交会同时看到还没变长的 queue；这个计数让深度检查与准入
+    // 原子，push 进队列时再还回去。
+    this.queueReserved = 0
     // Idempotency-Key → { taskId, hash }。任务被 prune 时一起删掉。
     this.idempotency = new Map()
     this.pruneTimer = undefined
@@ -272,12 +276,12 @@ export class TaskStore {
     }
 
     const bytes = Buffer.byteLength(JSON.stringify(body ?? null))
-    const queued = this.queue.length
     const depthLimit = this.queueDepthLimit
     const bytesLimit = this.queueBytesLimit
-    if ((depthLimit > 0 && queued >= depthLimit) || (bytesLimit > 0 && this.queuedBytes + bytes > bytesLimit)) {
+    if ((depthLimit > 0 && this.queue.length + this.queueReserved >= depthLimit) || (bytesLimit > 0 && this.queuedBytes + bytes > bytesLimit)) {
       throw Object.assign(new Error('task queue is full'), { status: 429 })
     }
+    this.queueReserved++
 
     const id = randomUUID()
     const now = new Date().toISOString()
@@ -294,9 +298,21 @@ export class TaskStore {
     this.inputs.set(id, body)
     this.queuedBytes += bytes
     if (idempotencyKey) this.idempotency.set(idempotencyKey, { taskId: id, hash: idempotency.hash })
-    await this.persist(task)
-    await this.emit(task, 'status', { status: 'queued' })
+    try {
+      await this.persist(task)
+      await this.emit(task, 'status', { status: 'queued' })
+    } catch (error) {
+      // 落盘或写事件任一步抛错：这次提交当没发生过，预留、字节、请求体、
+      // 任务记录、幂等键全部还回去，不给后面的提交留幽灵额度。
+      this.queueReserved--
+      this.queuedBytes = Math.max(0, this.queuedBytes - bytes)
+      this.inputs.delete(id)
+      this.tasks.delete(id)
+      if (idempotencyKey && this.idempotency.get(idempotencyKey)?.taskId === id) this.idempotency.delete(idempotencyKey)
+      throw error
+    }
     this.queue.push(id)
+    this.queueReserved--
     this.pump()
     return this.view(task)
   }
@@ -454,6 +470,10 @@ export class TaskStore {
           const task = this.tasks.get(id)
           // 排队时被 DELETE 掉的任务：状态已由 cancel() 收尾，不该再跑一遍。
           if (!task || task.status !== 'queued') { this.takeInput(id); continue }
+          // 任务一离队就同步还字节：queuedBytes 只算还没开始的。不能等到交给
+          // run() 时才还——中间隔着两次 await，高负载下后续 submit 的限流检查会
+          // 落在这个窗口里，把已离队的任务也算进去而误拒。
+          const input = this.takeInput(id)
           const controller = new AbortController()
           this.controllers.set(id, controller)
           task.status = 'running'
@@ -462,7 +482,7 @@ export class TaskStore {
           await this.persist(task)
           await this.emit(task, 'status', { status: 'running', started_at: task.started_at })
           try {
-            const result = await this.run(this.takeInput(id), controller.signal, (update) => this.update(id, update))
+            const result = await this.run(input, controller.signal, (update) => this.update(id, update))
             if (controller.signal.aborted) {
               task.status = 'interrupted'
               task.error = '已请求取消；上游是否停止未知。'
