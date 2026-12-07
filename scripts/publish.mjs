@@ -15,9 +15,12 @@
 //   - the changelog's newest heading must name this version
 //   - every relative link in the README must be inside `files`, or the tarball
 //     ships a link to a file it does not contain
-//   - every relative link in README / CHANGELOG / DELIVERY.md must point at a
-//     file that exists in this repository (six dead `../AUDIT.md` links shipped
-//     this way)
+//   - the docs the READMEs and the listing name must all exist: root README,
+//     INSTALL.md, gateway/README.md, and the plugin's README / CHANGELOG /
+//     CREDITS / LICENSE
+//   - every relative link in those docs (plus DELIVERY.md) must point at a file
+//     that exists in this repository (six dead `../AUDIT.md` links shipped this
+//     way)
 //
 // Once npm says the version is new, both test suites must pass before the
 // decision is allowed out:
@@ -42,9 +45,25 @@ const changelogUrl = new URL("../magpie-doubao/CHANGELOG.md", import.meta.url);
 const readmeUrl = new URL("../magpie-doubao/README.md", import.meta.url);
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const docsToCheck = [
+  "README.md",
+  "INSTALL.md",
+  "gateway/README.md",
   "magpie-doubao/README.md",
   "magpie-doubao/CHANGELOG.md",
   "DELIVERY.md",
+];
+// Docs the listing and the repo point people at by name. Each must exist; a
+// rename or a deleted guide otherwise ships a dead reference (the six
+// `../AUDIT.md` links were exactly that). Their own relative links are then
+// followed by the doc-link pass below.
+const requiredDocs = [
+  "README.md",
+  "INSTALL.md",
+  "gateway/README.md",
+  "magpie-doubao/README.md",
+  "magpie-doubao/CHANGELOG.md",
+  "magpie-doubao/CREDITS.md",
+  "magpie-doubao/LICENSE",
 ];
 
 const pkg = JSON.parse(readFileSync(pkgUrl, "utf8"));
@@ -84,6 +103,16 @@ if (existsSync(readmeUrl)) {
   }
 } else {
   problems.push("README.md: is missing");
+}
+
+// ------------------------------------------------------ required docs exist
+// The docs the READMEs and the listing name must all be present. This is
+// separate from the link pass below, which only follows links a doc actually
+// contains — a doc that is supposed to exist but was deleted links nothing.
+for (const rel of requiredDocs) {
+  if (!existsSync(resolve(repoRoot, rel))) {
+    problems.push(`required doc is missing: ${rel}`);
+  }
 }
 
 // ------------------------------------------------------------ doc links
