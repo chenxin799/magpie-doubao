@@ -1,9 +1,12 @@
 import { createInterface } from 'node:readline'
 
 const base = process.env.DOUBAO_GATEWAY_URL || `http://127.0.0.1:${process.env.PORT || 8080}`
+const token = process.env.DOUBAO_GATEWAY_TOKEN
 
 async function call(path, options = {}) {
-  const response = await fetch(`${base}${path}`, options)
+  // 网关设了 token 时，MCP 这条通道也要带；没设就保持原样。
+  const headers = token ? { ...options.headers, authorization: `Bearer ${token}` } : options.headers
+  const response = await fetch(`${base}${path}`, { ...options, headers })
   const body = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(body?.error?.message || 'gateway request failed')
   return body

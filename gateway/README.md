@@ -149,6 +149,7 @@ Every knob, with the value used when the variable is unset.
 | `DOUBAO_WORK_CACHE` | plugin's own default | Where conversation-lease records live (cleanup bookkeeping). |
 | `DOUBAO_GATEWAY_DATA` | `$XDG_STATE_HOME/magpie-doubao-gateway` (≈ `~/.local/state/…`) | Task records and the event log. |
 | `DOUBAO_GATEWAY_MAX_BODY_BYTES` | 2 MiB (max 20 MiB) | Request body limit; larger bodies get `413`. |
+| `DOUBAO_GATEWAY_TOKEN` | unset (no auth) | When set, every `/v1/*` request needs `Authorization: Bearer <token>`, else `401`. `/health` never needs it. |
 | `DOUBAO_GATEWAY_EVENT_LOG_BYTES` | 1 MiB (max 256 MiB) | Per-task event log size before it rotates once. |
 | `DOUBAO_TASK_RETENTION_DAYS` | 7 (1–365) | How long finished task records and logs are kept. |
 | `DOUBAO_TASK_MIN_GAP_MS` | 3000 | Minimum gap between task-lane upstream requests; `0` disables it. |
@@ -160,3 +161,27 @@ Every knob, with the value used when the variable is unset.
 - No credentials live in this folder; the plugin reads its own vault.
 - The gateway binds only to `127.0.0.1` — do not expose it publicly.
 - Task mode is incompatible with OpenAI `tools` / non-`text` `response_format`.
+
+## Origin and request guards
+
+Every request that carries an `Origin` header must come from a loopback page:
+`http://127.0.0.1`, `http://localhost`, or `http://[::1]`, on any port. Any
+other Origin gets `403` and the request never reaches the plugin or the
+upstream. Requests without an `Origin` header (curl, Node clients, the MCP
+stdio server) pass through as before. This stops a random page in your browser
+from spending your Doubao quota through the local gateway.
+
+`POST /v1/tasks` and `POST /v1/chat/completions` only accept
+`content-type: application/json`; anything else gets `415` before the body is
+read. `application/json; charset=utf-8` is fine.
+
+Set `DOUBAO_GATEWAY_TOKEN` to also require a bearer token on `/v1/*`:
+
+```sh
+DOUBAO_GATEWAY_TOKEN=secret node server.mjs
+curl -H 'Authorization: Bearer secret' http://127.0.0.1:8080/v1/models
+```
+
+Missing or wrong token gets `401`; `/health` is exempt. With the variable
+unset nothing is checked, so the zero-config `curl` examples above still work.
+The MCP stdio server reads the same variable and sends the header itself.

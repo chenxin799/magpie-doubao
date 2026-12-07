@@ -25,6 +25,32 @@ function sendJson(res, status, obj) {
   res.end(body)
 }
 
+/**
+ * 只有 loopback 页面能跨源调网关：带 Origin 且不是本机地址的请求一律拒绝。
+ * 不带 Origin 的请求（curl、Node 客户端、MCP stdio）照常放行。
+ */
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]'])
+
+function isLoopbackOrigin(origin) {
+  let parsed
+  try { parsed = new URL(origin) } catch { return false }
+  return parsed.protocol === 'http:' && LOOPBACK_HOSTNAMES.has(parsed.hostname)
+}
+
+/** POST 带 body 的路由只收 JSON；charset 之类的参数不看。 */
+function contentTypeIsJson(req) {
+  const raw = req.headers['content-type']
+  return typeof raw === 'string' && raw.split(';', 1)[0].trim().toLowerCase() === 'application/json'
+}
+
+/** `Authorization: Bearer <token>`，scheme 按 HTTP 语义大小写不敏感。 */
+function hasBearerToken(req, token) {
+  const raw = req.headers.authorization
+  if (typeof raw !== 'string') return false
+  const match = /^Bearer (.+)$/i.exec(raw.trim())
+  return match !== null && match[1] === token
+}
+
 async function readBody(req) {
   const declared = Number(req.headers['content-length'])
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
@@ -68,6 +94,15 @@ export function createGateway({ store, load, account, models }) {
   return async function handle(req, res) {
     try {
       const url = new URL(req.url, `http://${req.headers.host}`)
+      const origin = req.headers.origin
+      if (origin !== undefined && !isLoopbackOrigin(origin)) {
+        return sendJson(res, 403, { error: { message: 'origin not allowed', type: 'forbidden' } })
+      }
+      // 设了 token 才校验；不设时零配置可用，保持原样。MCP stdio 也走 /v1/*，同样带上。
+      const token = process.env.DOUBAO_GATEWAY_TOKEN
+      if (token && url.pathname.startsWith('/v1/') && !hasBearerToken(req, token)) {
+        return sendJson(res, 401, { error: { message: 'unauthorized', type: 'unauthorized' } })
+      }
       if (req.method === 'GET' && url.pathname === '/health') {
         return sendJson(res, 200, { ok: true, account: account.name, uid: account.uid })
       }
@@ -75,6 +110,7 @@ export function createGateway({ store, load, account, models }) {
         return sendJson(res, 200, await models())
       }
       if (req.method === 'POST' && url.pathname === '/v1/tasks') {
+        if (!contentTypeIsJson(req)) return sendJson(res, 415, { error: { message: 'content-type must be application/json', type: 'unsupported_media_type' } })
         const task = await store.submit(taskRequest(await readBody(req)))
         return sendJson(res, 202, task)
       }
@@ -96,6 +132,7 @@ export function createGateway({ store, load, account, models }) {
         return task ? sendJson(res, 200, task) : sendJson(res, 404, { error: { message: 'not found', type: 'not_found' } })
       }
       if (req.method === 'POST' && url.pathname === '/v1/chat/completions') {
+        if (!contentTypeIsJson(req)) return sendJson(res, 415, { error: { message: 'content-type must be application/json', type: 'unsupported_media_type' } })
         const body = await readBody(req)
         const upstream = await load.fetch('https://www.doubao.com/v1/chat/completions', {
           method: 'POST',
