@@ -7,6 +7,17 @@ test('没有调试端口时返回空数组', async () => {
   assert.deepEqual(ports, [])
 })
 
+test('不给端口就不扫描：没有默认端口列表', async () => {
+  await assert.rejects(() => findDebugPorts(), /显式指定调试端口/)
+  await assert.rejects(() => findDebugPorts([]), /显式指定调试端口/)
+})
+
+test('cookiesFromDebugPort 不给端口就抛错（不去连不是自己启动的浏览器）', async () => {
+  await assert.rejects(() => cookiesFromDebugPort('doubao.com'), /显式指定调试端口/)
+  await assert.rejects(() => cookiesFromDebugPort('doubao.com', undefined), /显式指定调试端口/)
+  await assert.rejects(() => cookiesFromDebugPort('doubao.com', '9222'), /显式指定调试端口/)
+})
+
 test('找不到端口时 cookiesFromDebugPort 报错并提示替代方式', async () => {
   try {
     await cookiesFromDebugPort('doubao.com', 59995)

@@ -7,6 +7,7 @@
  * 桌面体验模式同步的文件列表则走 `/alice/office/file_sync/get_files`。
  */
 import { ProviderError } from './errors.mjs'
+import { fetchPublicBytes } from './net-guard.mjs'
 
 export const GET_FILE_URL_PATH = '/alice/message/get_file_url'
 export const FILE_SYNC_GET_FILES_PATH = '/alice/office/file_sync/get_files'
@@ -68,27 +69,35 @@ export async function getFileUrls(session, uris, type = 'file', signal) {
   }))
 }
 
-async function fetchUrlBytes(url, maxBytes, signal) {
+async function fetchUrlBytes(url, maxBytes, signal, connect) {
   const safe = httpsUrl(url)
   if (!safe) throw new ProviderError('文件下载地址必须是合法的 HTTPS URL。', 400, 'invalid_file_url')
-  const response = await fetch(safe, { signal: signal ?? AbortSignal.timeout(60_000) })
-  if (!response.ok) {
-    const err = new ProviderError(`下载沙箱产物失败（HTTP ${response.status}）。`, response.status === 401 || response.status === 403 ? response.status : 502, 'file_download_failed')
-    err.httpStatus = response.status
+  let downloaded
+  try {
+    downloaded = await fetchPublicBytes(safe, { maxBytes, signal, ...(connect ?? {}) })
+  } catch (error) {
+    if (error?.code === 'blocked_address') {
+      throw new ProviderError(error.message, 400, 'blocked_address')
+    }
+    if (error?.code === 'too_large') {
+      throw new ProviderError(`沙箱产物超过大小上限（${maxBytes} 字节）。`, 413, 'file_too_large')
+    }
+    const err = new ProviderError(
+      error?.code === 'download_failed' && error.httpStatus
+        ? `下载沙箱产物失败（HTTP ${error.httpStatus}）。`
+        : `下载沙箱产物失败：${error?.message || error}`,
+      error?.code === 'download_failed' && [401, 403].includes(error.httpStatus)
+        ? error.httpStatus
+        : (error?.status === 504 ? 504 : 502),
+      'file_download_failed',
+    )
+    if (error?.code === 'download_failed') err.httpStatus = error.httpStatus
     throw err
   }
-  const contentLength = Number(response.headers.get('content-length') || 0)
-  if (contentLength > maxBytes) {
-    throw new ProviderError(`沙箱产物超过大小上限（${maxBytes} 字节）。`, 413, 'file_too_large')
-  }
-  const data = Buffer.from(await response.arrayBuffer())
-  if (data.length > maxBytes) {
-    throw new ProviderError(`沙箱产物超过大小上限（${maxBytes} 字节）。`, 413, 'file_too_large')
-  }
   return {
-    data,
-    contentType: response.headers.get('content-type') || 'application/octet-stream',
-    size: data.length,
+    data: downloaded.data,
+    contentType: downloaded.contentType || 'application/octet-stream',
+    size: downloaded.data.length,
     url: safe,
   }
 }
@@ -97,7 +106,7 @@ async function fetchUrlBytes(url, maxBytes, signal) {
  * 下载云端沙箱产物：优先直接用 10020 给的签名 `url`，缺失或遇 401/403 过期时再用 `uri`
  * 调 `/alice/message/get_file_url` 刷新地址后下载。
  */
-export async function downloadSandboxFile(session, target = {}, signal) {
+export async function downloadSandboxFile(session, target = {}, signal, connect) {
   const rawUrl = typeof target === 'string' ? target : (target?.url ?? '')
   const uri = typeof target === 'object' ? String(target?.uri ?? '').trim() : ''
   const type = typeof target === 'object' ? String(target?.type || 'file') : 'file'
@@ -112,7 +121,7 @@ export async function downloadSandboxFile(session, target = {}, signal) {
     safeUrl = httpsUrl(rawUrl)
     if (!safeUrl) throw new ProviderError('文件下载地址必须是合法的 HTTPS URL。', 400, 'invalid_file_url')
     try {
-      const downloaded = await fetchUrlBytes(safeUrl, maxBytes, signal)
+      const downloaded = await fetchUrlBytes(safeUrl, maxBytes, signal, connect)
       return { ...downloaded, uri }
     } catch (error) {
       // 仅当给出了 uri 且直链返回 401/403（签名过期）时回退刷新；其它错误（大小超限/网络等）直接抛
@@ -127,11 +136,11 @@ export async function downloadSandboxFile(session, target = {}, signal) {
     throw new ProviderError(`未能从服务端拿到 ${uri} 的可用下载链接。`, 502, 'file_url_empty')
   }
   try {
-    const downloaded = await fetchUrlBytes(freshUrl, maxBytes, signal)
+    const downloaded = await fetchUrlBytes(freshUrl, maxBytes, signal, connect)
     return { ...downloaded, uri }
   } catch (error) {
     if (entry?.backUrl && entry.backUrl !== freshUrl) {
-      const fallback = await fetchUrlBytes(entry.backUrl, maxBytes, signal)
+      const fallback = await fetchUrlBytes(entry.backUrl, maxBytes, signal, connect)
       return { ...fallback, uri }
     }
     throw error
