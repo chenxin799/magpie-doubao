@@ -169,9 +169,19 @@ if (publish) {
     console.log(`running ${label} suite (${files.length} files)…`);
     const run = spawnSync(process.execPath, ["--test", ...files], { encoding: "utf8", cwd: repoRoot });
     if (run.status !== 0) {
-      const tail = `${run.stdout ?? ""}\n${run.stderr ?? ""}`.trim().split("\n").slice(-25).join("\n");
+      // Print every failing case, not just the tail: the TAP summary (`1..N`,
+      // pass/fail counts) comes last, but the `not ok …` lines that say WHICH
+      // test failed are near the top, and `slice(-25)` used to cut them off —
+      // which is exactly why a CI failure could not be diagnosed from the log.
+      const output = `${run.stdout ?? ""}\n${run.stderr ?? ""}`;
+      const failing = output.split("\n").filter((line) => /^not ok\b/.test(line) || /^\s*# Subtest:/.test(line) || /error:|AssertionError|expected:|actual:/.test(line));
+      const header = output.split("\n").filter((line) => /^# (tests|pass|fail|cancelled|skipped)\b/.test(line));
       console.error(`test suite ${label} FAILED (exit ${run.status ?? run.signal}):`);
-      console.error(tail);
+      if (failing.length) console.error(failing.join("\n"));
+      if (header.length) console.error(header.join("\n"));
+      // Also keep a tail as a catch-all for anything the filters missed.
+      console.error("— tail —");
+      console.error(output.trim().split("\n").slice(-40).join("\n"));
       fail(`${label} tests failed — refusing to publish ${name}@${version}.`);
     }
     console.log(`${label} suite passed.`);
