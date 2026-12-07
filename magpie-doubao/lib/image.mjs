@@ -320,8 +320,14 @@ async function uploadResource(session, buffer, { prepareBody, defaultServiceId, 
   return { uri, committed }
 }
 
-/** 把 data: / http(s): / Buffer 统一读成 Buffer */
-async function readImageBytes(image, signal) {
+/**
+ * 把 Buffer / data: 读成 Buffer。
+ *
+ * 这里不再接 http(s) 地址：唯一的生产调用方是 chat.mjs 的附件上传，
+ * 传进来的是 loadImage() 已经按公网守卫下载并嗅探过的 Buffer；再留一条
+ * 「拿字符串去 fetch」的路，就绕过了守卫。
+ */
+async function readImageBytes(image) {
   if (Buffer.isBuffer(image?.data)) return image.data
   const url = typeof image === 'string' ? image : image?.data
   if (typeof url !== 'string') throw new ProviderError('图片数据格式不对。', 400, 'unsupported_image')
@@ -329,19 +335,14 @@ async function readImageBytes(image, signal) {
   if (dataUrl) {
     return dataUrl[2] ? Buffer.from(dataUrl[3], 'base64') : Buffer.from(decodeURIComponent(dataUrl[3]), 'utf8')
   }
-  if (/^https?:\/\//.test(url)) {
-    const response = await fetch(url, { signal })
-    if (!response.ok) throw new ProviderError(`下载图片失败：HTTP ${response.status}`, 502, 'image_fetch_failed')
-    return Buffer.from(await response.arrayBuffer())
-  }
-  throw new ProviderError('只支持 data: 或 http(s): 开头的图片地址。', 400, 'unsupported_image')
+  throw new ProviderError('只支持 Buffer 或 data: 开头的图片数据。', 400, 'unsupported_image')
 }
 
 /**
  * 上传一张图片，返回可以放进 attachment_block 的附件对象。
  */
 export async function uploadImage(session, image, signal) {
-  const buffer = await readImageBytes(image, signal)
+  const buffer = await readImageBytes(image)
   const info = sniffImage(buffer)
   if (!info) throw new ProviderError('不认识的图片格式，只支持 png / jpeg / webp / gif。', 400, 'unsupported_image')
   if (buffer.length > 20 * 1024 * 1024) throw new ProviderError('图片超过 20MB。', 400, 'image_too_large')

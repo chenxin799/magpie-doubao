@@ -2,7 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { extractFileBlock, getFileUrls, downloadSandboxFile, listSyncFiles, GET_FILE_URL_PATH, FILE_SYNC_GET_FILES_PATH } from '../lib/sandbox-files.mjs'
 import { readDoubao } from '../lib/stream.mjs'
-import { chat } from '../lib/chat.mjs'
+import { chat, _setSandboxTestConnect } from '../lib/chat.mjs'
+import { startServer, connectLookupFor, guardedFetchOptions, publicUrl, resolveTo } from './helpers/net-fixtures.mjs'
 
 function sse(events) {
   const body = events.map((e) => `event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`).join('')
@@ -107,16 +108,13 @@ test('getFileUrls 调 /alice/message/get_file_url 解析签名链接并拒绝空
 })
 
 test('downloadSandboxFile 直链过期 403 时自动用 uri 刷新后下载，并拦截超限和非 https 链接', async () => {
-  const originalFetch = globalThis.fetch
-  const fetchCalls = []
-  globalThis.fetch = async (url) => {
-    const u = String(url)
-    fetchCalls.push(u)
-    if (u.includes('expired.example.com')) return new Response('expired', { status: 403 })
-    if (u.includes('fresh.example.com')) return new Response('# Fresh Content', { status: 200, headers: { 'content-type': 'text/markdown; charset=utf-8' } })
-    if (u.includes('huge.example.com')) return new Response('x'.repeat(200), { status: 200, headers: { 'content-type': 'text/plain' } })
-    return new Response('not found', { status: 404 })
-  }
+  const server = await startServer((url) => {
+    if (url.includes('/expired.md')) return [403, {}, 'expired']
+    if (url.includes('/plan.md')) return [200, { 'content-type': 'text/markdown; charset=utf-8' }, '# Fresh Content']
+    if (url.includes('/big.txt')) return [200, { 'content-type': 'text/plain' }, 'x'.repeat(200)]
+    return [404, {}, 'not found']
+  }, { https: true })
+  const connect = guardedFetchOptions(server, { resolve: resolveTo({}) })
 
   const session = {
     json: async (path, body) => {
@@ -126,7 +124,7 @@ test('downloadSandboxFile 直链过期 403 时自动用 uri 刷新后下载，�
         data: {
           file_urls: [{
             uri: body.uris[0],
-            main_url: 'https://fresh.example.com/plan.md',
+            main_url: publicUrl(server, '/plan.md', 'public.example.com'),
             back_url: '',
           }],
         },
@@ -136,34 +134,46 @@ test('downloadSandboxFile 直链过期 403 时自动用 uri 刷新后下载，�
 
   try {
     const res = await downloadSandboxFile(session, {
-      url: 'https://expired.example.com/plan.md',
+      url: publicUrl(server, '/expired.md', 'public.example.com'),
       uri: 'tos-cn-i-x/plan.md',
-    })
-    assert.deepEqual(fetchCalls, ['https://expired.example.com/plan.md', 'https://fresh.example.com/plan.md'])
+    }, undefined, connect)
+    assert.deepEqual(server.hits, ['/expired.md', '/plan.md'])
     assert.equal(res.data.toString('utf8'), '# Fresh Content')
-    assert.equal(res.url, 'https://fresh.example.com/plan.md')
+    assert.equal(res.url, publicUrl(server, '/plan.md', 'public.example.com'))
 
     await assert.rejects(
       () => downloadSandboxFile(session, { url: 'http://plain.example.com/a.txt' }),
       (err) => err.status === 400 && err.code === 'invalid_file_url',
     )
     await assert.rejects(
-      () => downloadSandboxFile(session, { url: 'https://huge.example.com/big.txt', maxBytes: 50 }),
+      () => downloadSandboxFile(session, { url: publicUrl(server, '/big.txt', 'public.example.com'), maxBytes: 50 }, undefined, connect),
       (err) => err.status === 413 && err.code === 'file_too_large',
     )
+    assert.deepEqual(server.hits, ['/expired.md', '/plan.md', '/big.txt'], '三次请求都被守卫放行并打到测试服务器')
   } finally {
-    globalThis.fetch = originalFetch
+    await server.close()
+  }
+})
+
+test('downloadSandboxFile 拒绝指向本机/内网的下载地址（守卫，不发连接）', async () => {
+  const server = await startServer(() => [200, {}, 'should not happen'])
+  try {
+    for (const url of ['https://127.0.0.1/secret', 'https://169.254.169.254/latest/meta-data', 'https://[::1]/x']) {
+      await assert.rejects(
+        () => downloadSandboxFile({}, { url }, undefined, connectLookupFor(server.port)),
+        (err) => err.status === 400 && err.code === 'blocked_address',
+        `${url} 应被拒绝`,
+      )
+    }
+    assert.deepEqual(server.hits, [], '本机测试服务器不该收到任何连接')
+  } finally {
+    await server.close()
   }
 })
 
 test('listSyncFiles 与 chat() /fetch_file + /sandbox_files 路由端到端工作', async () => {
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = async (url) => {
-    if (String(url).includes('artifact.example.com')) {
-      return new Response('# 方案正文', { status: 200, headers: { 'content-type': 'text/markdown; charset=utf-8' } })
-    }
-    return new Response('not found', { status: 404 })
-  }
+  const server = await startServer(() => [200, { 'content-type': 'text/markdown; charset=utf-8' }, '# 方案正文'], { https: true })
+  _setSandboxTestConnect(guardedFetchOptions(server, { resolve: resolveTo({}) }))
 
   const session = {
     uid: '130221591781834',
@@ -183,7 +193,7 @@ test('listSyncFiles 与 chat() /fetch_file + /sandbox_files 路由端到端工�
         }
       }
       if (path === GET_FILE_URL_PATH) {
-        return { code: 0, data: { file_urls: [{ uri: body.uris[0], main_url: 'https://artifact.example.com/doc.md', back_url: '' }] } }
+        return { code: 0, data: { file_urls: [{ uri: body.uris[0], main_url: publicUrl(server, '/doc.md', 'public.example.com'), back_url: '' }] } }
       }
       return {}
     },
@@ -208,7 +218,7 @@ test('listSyncFiles 与 chat() /fetch_file + /sandbox_files 路由端到端工�
     const httpRaw = await chat(session, 'https://www.doubao.com/v1/doubao/fetch_file', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: 'https://artifact.example.com/doc.md', encoding: 'raw' }),
+      body: JSON.stringify({ url: publicUrl(server, '/doc.md', 'public.example.com'), encoding: 'raw' }),
     })
     assert.equal(httpRaw.status, 200)
     assert.equal(await httpRaw.text(), '# 方案正文')
@@ -223,6 +233,7 @@ test('listSyncFiles 与 chat() /fetch_file + /sandbox_files 路由端到端工�
     assert.equal(syncJson.ok, true)
     assert.equal(syncJson.files[0].name, 'sync.md')
   } finally {
-    globalThis.fetch = originalFetch
+    _setSandboxTestConnect(undefined)
+    await server.close()
   }
 })

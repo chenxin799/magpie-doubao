@@ -1,13 +1,17 @@
 /**
  * 把 OpenAI 的 image_url / file 取成字节。
  *
- * 支持四种：
+ * 支持三种：
  *  - data:<mime>;base64,...  内联 base64（最常见）
  *  - 纯 base64（OpenAI file.file_data 可能不带 data: 前缀，配合 filename 使用）
- *  - https://...             远程资源，直接下载
- *  - file:///... 或裸路径     本地文件
+ *  - http(s): 公网地址          远程资源，经 net-guard 校验后下载
+ *
+ * 不接受本地路径和 file://：那些字符串来自请求方，放行就等于让请求读本机文件
+ * 再上传到豆包账号。
  */
 import { ProviderError } from './errors.mjs'
+import { sniffImage } from './image.mjs'
+import { fetchPublicBytes } from './net-guard.mjs'
 import { basename } from 'node:path'
 
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024
@@ -37,7 +41,33 @@ function defaultNameForMime(mime, fallback = 'file.bin') {
   return fallback
 }
 
-async function readBytesFromSource(source, signal, { maxBytes, tooLargeMessage, kindLabel, requireImageDataMime, defaultName, explicitName }) {
+/** 守卫拒绝 → 附件层的错误：被挡的地址是 400，其余照原来的下载失败口径 */
+function guardErrorFor(error, { requireImageDataMime, tooLargeMessage, kindLabel }) {
+  if (error?.code === 'blocked_address') {
+    return new ProviderError(error.message, 400, 'blocked_address')
+  }
+  if (error?.code === 'too_large') {
+    return new ProviderError(tooLargeMessage, 400, requireImageDataMime ? 'image_too_large' : 'file_too_large')
+  }
+  // 地址本身的毛病（file://、ftp://、带用户名密码）是附件来源不支持，不是下载失败
+  if (error?.code === 'invalid_url') {
+    return new ProviderError(
+      `${kindLabel}只接受 data: URL、带 filename 的 base64，或公网 http(s) 地址（不支持带用户名密码的地址）。`,
+      400,
+      'local_path_not_supported',
+    )
+  }
+  const prefix = error?.code === 'download_failed' && error?.httpStatus
+    ? `下载${kindLabel}失败（HTTP ${error.httpStatus}）。`
+    : ''
+  return new ProviderError(
+    `${prefix}${error?.message || '下载失败。'}`,
+    error?.status === 504 ? 504 : 502,
+    requireImageDataMime ? 'image_download_failed' : 'file_download_failed',
+  )
+}
+
+async function readBytesFromSource(source, signal, { maxBytes, tooLargeMessage, kindLabel, requireImageDataMime, defaultName, explicitName, connect }) {
   const text = String(source || '')
   if (!text) {
     throw new ProviderError(`${kindLabel}地址为空。`, 400, requireImageDataMime ? 'invalid_image' : 'invalid_file')
@@ -58,18 +88,21 @@ async function readBytesFromSource(source, signal, { maxBytes, tooLargeMessage, 
     return { data, name, mime }
   }
 
-  // 远程
+  // 远程：只走公网 http(s)，守卫拦下的地址一律 400
   if (/^https?:\/\//i.test(text)) {
-    const response = await fetch(text, { signal: signal ?? AbortSignal.timeout(60_000) })
-    if (!response.ok) {
-      throw new ProviderError(`下载${kindLabel}失败（${response.status}）。`, 400, requireImageDataMime ? 'image_download_failed' : 'file_download_failed')
+    let downloaded
+    try {
+      downloaded = await fetchPublicBytes(text, { maxBytes, signal, ...(connect ?? {}) })
+    } catch (error) {
+      throw guardErrorFor(error, { requireImageDataMime, tooLargeMessage, kindLabel })
     }
-    const length = Number(response.headers.get('content-length') || 0)
-    if (length > maxBytes) throw new ProviderError(tooLargeMessage, 400, requireImageDataMime ? 'image_too_large' : 'file_too_large')
-    const data = Buffer.from(await response.arrayBuffer())
-    if (data.length > maxBytes) throw new ProviderError(tooLargeMessage, 400, requireImageDataMime ? 'image_too_large' : 'file_too_large')
-    const mime = response.headers.get('content-type')?.split(';')[0]?.trim() || ''
-    const urlName = basename(new URL(text).pathname)
+    const { data, contentType } = downloaded
+    const mime = contentType.split(';')[0]?.trim() || ''
+    // 图片必须真的是图片：服务端按内容类型放行的话，一个 HTML 错误页也能被当成图片传上去
+    if (requireImageDataMime && !sniffImage(data)) {
+      throw new ProviderError('下载到的内容不是 png / jpeg / webp / gif 图片。', 400, 'unsupported_image')
+    }
+    const urlName = basename(new URL(downloaded.finalUrl).pathname)
     const name = explicitName || (urlName && urlName !== '/' ? urlName : '') || (requireImageDataMime ? defaultName : defaultNameForMime(mime, defaultName))
     return { data, name, mime }
   }
@@ -81,38 +114,30 @@ async function readBytesFromSource(source, signal, { maxBytes, tooLargeMessage, 
     return { data, name: explicitName, mime: '' }
   }
 
-  // 本地文件
-  const { readFile } = await import('node:fs/promises')
-  let path = text
-  if (text.startsWith('file://')) {
-    const parsed = new URL(text)
-    path = process.platform === 'win32' && /^\/[A-Za-z]:/.test(parsed.pathname) ? parsed.pathname.slice(1) : decodeURIComponent(parsed.pathname)
-  }
-  try {
-    const data = await readFile(path)
-    if (data.length > maxBytes) throw new ProviderError(tooLargeMessage, 400, requireImageDataMime ? 'image_too_large' : 'file_too_large')
-    return { data, name: explicitName || basename(path) || defaultName, mime: '' }
-  } catch (error) {
-    if (error instanceof ProviderError) throw error
-    throw new ProviderError(`读取本地${kindLabel}失败：${error.message}`, 400, requireImageDataMime ? 'image_read_failed' : 'file_read_failed')
-  }
+  // 走到这里的都是本地路径 / file:// / 别的协议：一律拒绝
+  throw new ProviderError(
+    `${kindLabel}只接受 data: URL、带 filename 的 base64，或公网 http(s) 地址；不支持本地路径和 file://。`,
+    400,
+    'local_path_not_supported',
+  )
 }
 
-export async function loadImage(url, signal) {
+export async function loadImage(url, signal, connect) {
   const { data, name } = await readBytesFromSource(url, signal, {
     maxBytes: MAX_IMAGE_BYTES,
     tooLargeMessage: '图片超过 20MB。',
     kindLabel: '图片',
     requireImageDataMime: true,
     defaultName: 'image.png',
+    connect,
   })
   return { data, name }
 }
 
 /**
- * 读取任意文件（PDF / Word / TXT / ZIP 等），支持 data: URL、裸 base64、http(s): URL 和本地路径。
+ * 读取任意文件（PDF / Word / TXT / ZIP 等），支持 data: URL、裸 base64 和公网 http(s) 地址。
  */
-export async function loadFile(input, signal) {
+export async function loadFile(input, signal, connect) {
   if (input && typeof input === 'object' && Buffer.isBuffer(input.data)) {
     if (input.data.length > MAX_FILE_BYTES) throw new ProviderError('文件超过 200MB。', 400, 'file_too_large')
     if (input.data.length === 0) throw new ProviderError('文件内容为空。', 400, 'empty_file')
@@ -127,6 +152,7 @@ export async function loadFile(input, signal) {
     requireImageDataMime: false,
     defaultName: 'file.bin',
     explicitName,
+    connect,
   })
   if (loaded.data.length === 0) throw new ProviderError('文件内容为空。', 400, 'empty_file')
   return loaded

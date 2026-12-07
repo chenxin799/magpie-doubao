@@ -15,15 +15,30 @@ import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promi
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { unprotect } from './dpapi.mjs'
+import { adoptLegacyRoot } from './migrate.mjs'
 import { spawn } from 'node:child_process'
+
+/**
+ * 插件自己的目录（保管库与 vault.key 都在它下面）。
+ * 改名前的目录名是 magpie-doubao-work-auth，这里顺手把老目录复制过来。
+ */
+function baseDir() {
+  if (process.env.DOUBAO_WORK_VAULT) return dirname(process.env.DOUBAO_WORK_VAULT)
+  if (process.platform === 'win32') {
+    return join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'magpie-doubao')
+  }
+  return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'magpie-doubao')
+}
 
 /** 保管库根目录 */
 export function vaultRoot() {
   if (process.env.DOUBAO_WORK_VAULT) return process.env.DOUBAO_WORK_VAULT
-  if (process.platform === 'win32') {
-    return join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'magpie-doubao-work-auth', 'vault')
-  }
-  return join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'magpie-doubao-work-auth', 'vault')
+  return join(baseDir(), 'vault')
+}
+
+/** 默认路径上首次使用时，把旧目录整棵复制成新目录（不删旧目录） */
+export async function ensureVaultDir() {
+  if (!process.env.DOUBAO_WORK_VAULT) await adoptLegacyRoot(baseDir())
 }
 
 /** 本地 key 文件（非 Windows）。和保管库放一起，权限 600。 */
@@ -167,6 +182,7 @@ export async function saveAccount(account) {
 
 /** 读回一个账号 */
 export async function loadAccount(uid) {
+  await ensureVaultDir()
   const raw = await readFile(fileFor(uid))
   let plain
   if (process.platform === 'win32') {
@@ -188,6 +204,7 @@ export async function removeAccount(uid) {
 
 /** 列出保管库里所有账号（只读元信息，不解密 Cookie） */
 export async function listAccounts() {
+  await ensureVaultDir()
   const dir = vaultRoot()
   const { readdir } = await import('node:fs/promises')
   let names

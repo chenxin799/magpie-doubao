@@ -7,14 +7,22 @@
  * Cookie——不用碰文件，也没有锁的问题。
  *
  * 只需浏览器带 --remote-debugging-port 启动。插件不主动改用户的浏览器配置，
- * 只在端口已经可用时使用。
+ * 也永远不去连不是自己启动的浏览器（见下方 findDebugPorts）。
  */
-const DEFAULT_PORTS = [9222, 9223, 9224, 9225]
 
-/** 试探哪些端口在跑调试服务 */
-export async function findDebugPorts(ports = DEFAULT_PORTS) {
+/**
+ * 探测**指定**端口上有没有调试服务。
+ *
+ * 故意不提供「默认扫 9222-9225」：9222 是所有人都在用的固定端口，机器上开着的
+ * 那个很可能是别的工具、别的浏览器，连上去就等于替请求去读别人的 Cookie。
+ * 插件只用自己启动的那个浏览器（端口由 launchDebugBrowser 现挑并记下），
+ * 或者调用方明确给出的端口。
+ */
+export async function findDebugPorts(ports) {
+  const list = (Array.isArray(ports) ? ports : []).filter((port) => Number.isInteger(port) && port > 0 && port < 65536)
+  if (!list.length) throw new Error('需要显式指定调试端口，插件不会去扫默认端口。')
   const found = []
-  for (const port of ports) {
+  for (const port of list) {
     try {
       const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
         signal: AbortSignal.timeout(1_200),
@@ -110,9 +118,12 @@ export async function readViaDebugPort(debugUrl, domain = 'doubao.com', httpBase
   }
 }
 
-/** 一步到位：找端口 → 读 Cookie。给了 port 就只试那一个 */
+/** 一步到位：读指定端口的 Cookie。端口必须显式给出——插件不会去碰别人的调试端口 */
 export async function cookiesFromDebugPort(domain = 'doubao.com', port) {
-  const targets = await findDebugPorts(port ? [port] : DEFAULT_PORTS)
+  if (!Number.isInteger(port) || port <= 0 || port >= 65536) {
+    throw new Error('需要显式指定调试端口（插件不会去扫默认端口，也不会连不是自己启动的浏览器）。')
+  }
+  const targets = await findDebugPorts([port])
   if (!targets.length) {
     throw new Error(
       '没找到开着调试端口的浏览器。可以先用「用浏览器登录豆包」这个方式——插件会自动开一个窗口。',

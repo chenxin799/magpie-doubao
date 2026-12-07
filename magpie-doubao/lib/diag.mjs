@@ -15,9 +15,9 @@ import { join } from 'node:path'
 function cacheRoot() {
   if (process.env.DOUBAO_WORK_CACHE) return process.env.DOUBAO_WORK_CACHE
   if (process.platform === 'win32') {
-    return join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'magpie-doubao-work-auth')
+    return join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'magpie-doubao')
   }
-  return join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'magpie-doubao-work-auth')
+  return join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'magpie-doubao')
 }
 
 /** 文本压成摘要：保留长度，正文只留前 120 字符 */

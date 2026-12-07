@@ -28,6 +28,19 @@ const MAX_PENDING_CLARIFICATIONS = 64
 /** 409 澄清后暂存原始 10082 block，供随后 POST /v1/doubao/ask_human 按 clarify_id 回填。 */
 const pendingClarifications = new Map()
 
+/**
+ * 测试用：把沙箱产物下载时的连接参数换掉（注入 lookup + 本地自签服务器的 CA）。
+ * 默认 undefined —— 生产路径始终是 net-guard 那个钉住地址的 lookup。
+ */
+let sandboxTestConnect
+
+/** 只给测试用；返回旧值，便于还原 */
+export function _setSandboxTestConnect(connect) {
+  const previous = sandboxTestConnect
+  sandboxTestConnect = connect
+  return previous
+}
+
 function rememberClarification(clarifyId, rawBlock) {
   if (!clarifyId || !rawBlock || typeof rawBlock !== 'object') return
   if (pendingClarifications.size >= MAX_PENDING_CLARIFICATIONS) {
@@ -75,7 +88,7 @@ async function handleFetchFileRequest(session, request, signal) {
     uri: body?.uri,
     type: body?.type ?? 'file',
     maxBytes: body?.max_bytes ?? body?.maxBytes,
-  }, signal)
+  }, signal, sandboxTestConnect)
   const mode = String(body?.encoding || '').toLowerCase()
   if (mode === 'raw') {
     return new Response(downloaded.data, {
