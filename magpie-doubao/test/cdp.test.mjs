@@ -37,9 +37,21 @@ test('浏览器候选列表里每个条目都有 name 和 path', () => {
   }
 })
 
-test('cookiesFromDebugPort 支持指定端口（不扫全段）', async () => {
-  // 指定一个必定没开的端口，应该快速失败而不是遍历默认端口段
-  const started = Date.now()
-  await assert.rejects(cookiesFromDebugPort('doubao.com', 59996), /调试端口/)
-  assert.ok(Date.now() - started < 5_000, '指定端口时应只试那一个')
+test('cookiesFromDebugPort 只探测给定的那一个端口，不扫默认端口段', async () => {
+  // 用桩数请求次数来证明「只试那一个」，不再拿墙钟当上限：
+  // CI 负载高时 5 秒的墙钟断言会误报，而请求次数与机器忙闲无关。
+  const probes = []
+  const original = globalThis.fetch
+  globalThis.fetch = async (url) => {
+    probes.push(String(url))
+    // 端口上没开服务：让守卫走「找不到端口」那条分支
+    return new Response('', { status: 502 })
+  }
+  try {
+    await assert.rejects(cookiesFromDebugPort('doubao.com', 59996), /调试端口/)
+    assert.equal(probes.length, 1, `只该探测一个端口，实际 ${probes.length} 次：${probes.join(', ')}`)
+    assert.match(probes[0], /127\.0\.0\.1:59996\/json\/version$/)
+  } finally {
+    globalThis.fetch = original
+  }
 })

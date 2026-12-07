@@ -653,3 +653,5 @@ function mergeCatalogs(...catalogs) {
   }
   return merged.size ? merged : null
 }
+
+export const _internal = { Jar, splitSetCookie }

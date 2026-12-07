@@ -9,6 +9,37 @@ import { prepareRequest, upstreamBody } from '../lib/protocol.mjs'
 import { userAgentFor } from '../lib/session.mjs'
 
 /**
+ * 补扫的确定性。
+ *
+ * lib/lease.mjs 的补扫是模块级单飞（sweepInFlight，见 lease.mjs:179-183）：
+ * 已有补扫在飞时，后到 begin() 的 this.sweep 指向的是**别人**的 promise，
+ * 那一个扫的是别的 lease 的目录（跨用例时甚至是别的临时目录）。
+ * 于是 `await lease.sweep` 既可能等错对象，又可能和另一次补扫在同一文件上交错。
+ *
+ * 这里在测试侧把它收成确定性：
+ *   - beginTracked() 记下每个 begin() 挂的补扫；
+ *   - drain() 等这些补扫全部落地，之后 sweepInFlight 必为 null，
+ *     下一次 begin() 才会真的对本实例目录起一轮新补扫。
+ * 全程只读公开行为，不改 lib/lease.mjs（那边的守卫另见 fix/plugin-small-items）。
+ */
+const inFlight = new Set()
+
+/** begin() 并登记它挂的补扫，方便之后 drain() */
+async function beginTracked(lease) {
+  await lease.begin()
+  if (lease.sweep) {
+    inFlight.add(lease.sweep)
+    lease.sweep.finally(() => inFlight.delete(lease.sweep)).catch(() => {})
+  }
+  return lease
+}
+
+/** 等所有已知补扫落地。返回后下一次 begin() 一定会起新的补扫。 */
+async function drain() {
+  while (inFlight.size) await Promise.allSettled([...inFlight])
+}
+
+/**
  * 豆包「工作任务」（office task）模式。
  *
  * 上游不是普通对话：它在服务端沙箱里执行工具，事件流里混着
@@ -621,7 +652,7 @@ test('任务被取消时延迟清理（真实取消路径）：立即 begin 不�
     // 另一个请求的 begin 看到延迟记录，也必须跳过（未过期）
     const { ConversationLease } = await import('../lib/lease.mjs')
     const other = new ConversationLease(session, { client_meta: { local_conversation_id: `local_${'b'.repeat(32)}` } })
-    await other.begin()
+    await beginTracked(other)
     await other.sweep // 补扫已是后台：等它跑完再断言（跑完也不该删）
     assert.equal(session.deleted.length, 0, '截止时间前任何进程都不该删')
     await other.finish()
@@ -637,7 +668,8 @@ test('任务被取消时延迟清理（真实取消路径）：立即 begin 不�
     await writeFile(file, JSON.stringify(saved))
 
     const third = new ConversationLease(session, { client_meta: { local_conversation_id: `local_${'c'.repeat(32)}` } })
-    await third.begin()
+    await drain() // 让第三轮补扫真的起在本目录上，而不是加入别人还在飞的那一个
+    await beginTracked(third)
     await third.sweep // 补扫已是后台：等它跑完再断言
     assert.ok(session.deleted.length >= 1, '截止后应补删')
     assert.deepEqual(session.deleted, [ackId], '应删除记录里的会话 id')
@@ -854,7 +886,8 @@ test('taskMode 会把记录标成任务：崩溃后 begin 在截止前不删', a
     await writeFile(file, JSON.stringify(record))
 
     const next = new ConversationLease(session, { client_meta: { local_conversation_id: `local_${'6'.repeat(32)}` } })
-    await next.begin()
+    await drain()
+    await beginTracked(next)
     await next.sweep // 补扫已是后台：等它跑完再断言（跑完也不该删）
     assert.equal(deletes, 0, '任务记录在截止前不能按普通记录删掉')
     assert.ok((await readdir(next.dir)).includes(`${localId}.json`), '记录必须还在')
@@ -865,7 +898,8 @@ test('taskMode 会把记录标成任务：崩溃后 begin 在截止前不删', a
     expired.startedAt = Date.now() - DEFERRED_CLEANUP_MS - 5000
     await writeFile(file, JSON.stringify(expired))
     const later = new ConversationLease(session, { client_meta: { local_conversation_id: `local_${'5'.repeat(32)}` } })
-    await later.begin()
+    await drain()
+    await beginTracked(later)
     await later.sweep // 补扫已是后台：等它跑完再断言
     assert.ok(deletes >= 1, '截止后崩溃的任务记录应被补删')
     assert.ok(!(await readdir(next.dir)).includes(`${localId}.json`))
@@ -897,14 +931,16 @@ test('D1：孤儿 .claim 恢复成原名 <local_id>.json，而不是被截成 <l
     }
     const localId = `local_${'4'.repeat(32)}`
     const host = new ConversationLease(session, { client_meta: { local_conversation_id: `local_${'3'.repeat(32)}` } })
-    await host.begin()
+    await drain()
+    await beginTracked(host)
     // 上次进程领取后崩溃：留在盘上的是 <local_id>.json.<pid>.<uuid>.claim
     const claim = join(host.dir, `${localId}.json.4242.00000000-0000-4000-8000-000000000000.claim`)
     const dead = { localId, bot: '999', startedAt: Date.now() - 20 * 60_000, pid: 999999, claimAt: Date.now() - 11 * 60_000, conversationId: '321' }
     await writeFile(claim, JSON.stringify(dead))
 
     const next = new ConversationLease(session, { client_meta: { local_conversation_id: `local_${'2'.repeat(32)}` } })
-    await next.begin()
+    await drain()
+    await beginTracked(next)
     await next.sweep // 补扫已是后台：等它跑完再断言
     const names = await readdir(host.dir)
     // 恢复出的名字必须严格等于 <local_id>.json（旧实现给出的是 <local_id>，两个循环都认不出）
@@ -914,7 +950,8 @@ test('D1：孤儿 .claim 恢复成原名 <local_id>.json，而不是被截成 <l
     // 恢复后的记录下一次 begin 必须能被正常补删（否则仍然永久泄漏）
     await next.finish()
     const again = new ConversationLease(session, { client_meta: { local_conversation_id: `local_${'1'.repeat(32)}` } })
-    await again.begin()
+    await drain()
+    await beginTracked(again)
     await again.sweep // 补扫已是后台：等它跑完再断言
     assert.ok(deletes >= 1, '恢复出的记录必须能被后续 begin 认领删除')
     assert.ok(!(await readdir(host.dir)).includes(`${localId}.json`))
