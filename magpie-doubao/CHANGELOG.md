@@ -35,7 +35,7 @@
 
 **测试与 CI**
 
-- 插件测试 311 → 379 条、网关 33 → 59 条；CI 每次 push / PR 都跑两套测试（Node 20/22/24），发布前也跑；actions 钉到具体 SHA；GitHub Packages 镜像拆成独立 job。
+- 插件测试 311 → 378 条、网关 33 → 59 条；CI 每次 push / PR 都跑两套测试（Node 20/22/24），发布前也跑；actions 钉到具体 SHA；GitHub Packages 镜像拆成独立 job。
 
 ## 0.2.4 - 2026-12-07
 
