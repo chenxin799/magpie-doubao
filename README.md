@@ -181,13 +181,13 @@ Releasing:
 
 ```sh
 # 1) bump the version
-node -e 'const f="magpie-doubao/package.json",fs=require("fs"),p=JSON.parse(fs.readFileSync(f));p.version="0.2.3";fs.writeFileSync(f,JSON.stringify(p,null,2)+"\n")'
+node -e 'const f="magpie-doubao/package.json",fs=require("fs"),p=JSON.parse(fs.readFileSync(f));p.version="0.2.4";fs.writeFileSync(f,JSON.stringify(p,null,2)+"\n")'
 
 # 2) add the changelog heading — the gate compares it to the version
-#    ## 0.2.3 - YYYY-MM-DD
+#    ## 0.2.4 - YYYY-MM-DD
 
 # 3) verify, then push
-node scripts/publish.mjs && git commit -am "0.2.3: <one-line change>" && git push
+node scripts/publish.mjs && git commit -am "0.2.4: <one-line change>" && git push
 ```
 
 Commit messages use `version: one-line change`; pipeline-only changes use `ci:` and skip the publish path entirely because the version does not move.
