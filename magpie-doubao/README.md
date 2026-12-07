@@ -40,7 +40,7 @@ An agent sends one OpenAI request; Doubao Work runs it in its own cloud sandbox 
   - 正文与进度/结果分离，末尾通过 `## 任务执行记录` 交付 `### 进度`、`### 工具结果`（兼容 `display_content` 与 `content` 两种格式）以及 `### 产物文件`（`10020` 下载链接与 `uri`）；意外截断时保留已收到的正文/图片并附 `stream_truncated` 标记。
 - **澄清回填（`10082`）**：支持流中途 `onAskHuman` 回调旁路回填，或返回 `409 task_interaction_required`（含 `clarify_id` 与 `questions`）后调用 `POST /v1/doubao/ask_human` 按选项回填（自由文本答案因抓包未出现字段名，传入会明确报 `400 free_text_unverified`）。
 - **沙箱产物拉取**：支持直接下载 `10020` 返回的签名 HTTPS 链接，或调用 `POST /v1/doubao/fetch_file`（过期时自动通过 `/alice/message/get_file_url` 刷新下载链接）及 `POST /v1/doubao/sandbox_files`。
-- **多账号、额度与风控**：DPAPI / AES-256-GCM 加密保管库、多账号冷却隔离、临时会话租约与延迟清理、只读签到状态展示（与现有 `%LOCALAPPDATA%\magpie-doubao-work-auth` 保管库目录兼容，已导入账号可直接复用）。
+- **多账号、额度与风控**：DPAPI / AES-256-GCM 加密保管库、多账号冷却隔离、临时会话租约与延迟清理、只读签到状态展示（`%LOCALAPPDATA%\magpie-doubao` 为当前保管库目录，旧目录 `magpie-doubao-work-auth` 里的账号会在首次启动时复制过来，已导入账号可直接复用）。
 
 ## 边界说明
 

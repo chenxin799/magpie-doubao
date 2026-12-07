@@ -4,9 +4,9 @@
 
 **安全（破坏性变更）**
 
-- 附件不再接受本地路径和 `file://`：图片与文件只接受 `data:` URL、纯 base64 和公网 `http(s):` 地址。
+- 附件不再接受本地路径和 `file://`：图片与文件只接受 `data:` URL、带 `filename` 的裸 base64 和公网 `http(s):` 地址。
 - 下载回来的图片必须嗅探为 png / jpeg / webp / gif，类型不符即拒绝，不再只信响应头声明的类型。
-- 私网、回环、链路本地地址和 `localhost` 一律拒绝；`/fetch_file` 的下载地址同样走这条公网守卫。
+- 私网、回环、链路本地地址和 `localhost` 一律拒绝；重定向要重新校验且禁止 `https`→`http` 降级；`/fetch_file` 的下载地址同样走这条公网守卫。
 
 **元数据**
 
@@ -15,8 +15,13 @@
 
 **修复**
 
-- `gateway/routes.mjs` 的流式转发改用 `pipeline`，上游流中途报错不再以未处理的 `error` 事件打崩网关进程。
+- `gateway/routes.mjs` 的流式转发改用 `pipeline`，上游流中途报错不再以未处理的 `error` 事件打崩网关进程——同一账号正在跑的长时间任务不再跟着丢。新增 `gateway/test/stream-error.test.mjs` 回归测试（进程不崩、客户端拿到不完整响应、其他路由照常响应）。
 - README 去掉过时的「> 5MB 分片上传未验证」说法与失效的 `../AUDIT.md` 引用。
+
+**杂项**
+
+- 保管库与缓存目录改名为 `magpie-doubao`，首次启动从旧目录 `magpie-doubao-work-auth` 复制过去（旧目录保留不动）；环境变量 `DOUBAO_WORK_VAULT` / `DOUBAO_WORK_CACHE` 仍然生效。
+- CDP 不再默认扫描 9222–9225，只连接自己启动的浏览器。
 
 ## 0.2.2 - 2026-12-06
 
