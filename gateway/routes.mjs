@@ -75,7 +75,9 @@ export function createGateway({ store, load, account, models }) {
         return sendJson(res, 200, await models())
       }
       if (req.method === 'POST' && url.pathname === '/v1/tasks') {
-        const task = await store.submit(taskRequest(await readBody(req)))
+        // Idempotency-Key：重试同一个提交不该再跑一遍任务（见 TaskStore.submit）。
+        const key = req.headers['idempotency-key']
+        const task = await store.submit(taskRequest(await readBody(req)), { idempotencyKey: typeof key === 'string' && key ? key.trim() : undefined })
         return sendJson(res, 202, task)
       }
       const streamMatch = /^\/v1\/tasks\/([0-9a-f-]+)\/stream$/.exec(url.pathname)
@@ -118,10 +120,13 @@ export function createGateway({ store, load, account, models }) {
       }
       return sendJson(res, 404, { error: { message: 'not found', type: 'not_found' } })
     } catch (error) {
-      const status = error?.status === 400 || error?.status === 413 ? error.status : 502
+      // 400 / 413 / 429 / 409 是调用方的问题，照实回；其余才算网关失败。
+      const known = [400, 409, 413, 429].includes(error?.status) ? error.status : 502
       console.error('[gateway] request failed')
-      if (!res.headersSent) sendJson(res, status, { error: { message: status === 413 ? 'request body too large' : status === 400 ? 'invalid request' : 'gateway request failed', type: status === 413 ? 'body_too_large' : status === 400 ? 'invalid_request' : 'gateway_error' } })
-      else res.end()
+      if (res.headersSent) return res.end()
+      const message = known === 502 ? 'gateway request failed' : String(error?.message ?? 'invalid request')
+      const type = known === 502 ? 'gateway_error' : known === 400 ? 'invalid_request' : known === 413 ? 'body_too_large' : known === 409 ? 'idempotency_conflict' : 'queue_full'
+      sendJson(res, known, { error: { message, type } })
     }
   }
 }

@@ -27,7 +27,20 @@ import { isTerminal } from './tasks.mjs'
 
 const KEEPALIVE_MS = 15_000
 
-export function streamTask({ store, id, res, keepaliveMs = KEEPALIVE_MS }) {
+/**
+ * 单个 SSE 连接允许积压的字节数，默认 8 MiB
+ * （DOUBAO_GATEWAY_STREAM_BUFFER_BYTES 可改）。
+ *
+ * res.write() 返回 false 表示内核 / 响应流的缓冲已经满了，此时继续写只是把
+ * 慢客户端的内存搬到网关进程里。这里为每个连接排一个队列，等到 'drain' 再写；
+ * 队列超过这个上限就说明客户端根本不读，直接断开，别让网关替它攒。
+ */
+function pendingBytesLimit() {
+  const value = Number(process.env.DOUBAO_GATEWAY_STREAM_BUFFER_BYTES || 8 * 1024 * 1024)
+  return Number.isFinite(value) && value > 0 ? Math.min(value, 1024 * 1024 * 1024) : 8 * 1024 * 1024
+}
+
+export function streamTask({ store, id, res, keepaliveMs = KEEPALIVE_MS, maxPendingBytes = pendingBytesLimit() }) {
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
     'cache-control': 'no-cache',
@@ -38,24 +51,88 @@ export function streamTask({ store, id, res, keepaliveMs = KEEPALIVE_MS }) {
   let closed = false
   let unsubscribe = () => {}
   let keepalive
+  // 这个连接有没有把终态事件交出去。回放和实时两条路都可能交，交过一次就够了；
+  // 下面兜底的合成 terminal 只看这一位，不再靠「回放里有没有 terminal」判断。
+  let terminalSent = false
 
-  const finish = () => {
+  // 背压：res.write 返回 false 表示响应流的缓冲满了，再写只是把慢客户端该付的
+  // 内存搬到网关进程里。所以每个连接排一个字节队列，false 之后的新事件先入队，
+  // 等 'drain' 再放；队列积压超过 maxPendingBytes 说明客户端根本不读，断开它。
+  // 队列里每一项都已经过了 JSON 序列化，就不必为积压再拷贝一遍事件对象。
+  const backlog = []
+  let pendingBytes = 0
+  let waitingDrain = false
+  // 终态已经交出去了，但积压还没放完：放完再 end，别把积压的事件一起丢掉。
+  let ending = false
+
+  const flushBacklog = () => {
+    while (!closed && backlog.length) {
+      const chunk = backlog.shift()
+      pendingBytes -= chunk.bytes
+      // 这个 chunk 已经写进去了（write 返回 false 只是缓冲满了），别重复写。
+      if (!push(chunk.text)) { waitingDrain = true; break }
+    }
+    if (!closed && !backlog.length) waitingDrain = false
+    if (!closed && !backlog.length && ending) finish()
+  }
+
+  res.on('drain', flushBacklog)
+
+  /** 真写一次；返回 false 表示要等 drain（写失败也会返回 false 并收尾）。 */
+  const push = (text) => {
+    if (closed) return true
+    try {
+      return res.write(text) !== false
+    } catch {
+      finish()
+      return false
+    }
+  }
+
+  /**
+   * 客户端根本不读：断开连接。
+   *
+   * 用 destroy 而不是 end：end 只是结束可写侧，积压的字节仍然排在 socket 里，
+   * 真正不发的时候连接半开着、内存也还没还回去。断开只退订，任务不受影响。
+   */
+  const abort = () => {
     if (closed) return
     closed = true
+    backlog.length = 0
+    pendingBytes = 0
     clearInterval(keepalive)
     unsubscribe()
-    // 客户端可能已经先断了，end() 报错无所谓。
-    try { res.end() } catch { /* 已关闭 */ }
+    try { res.destroy() } catch { /* 已经断了 */ }
+  }
+
+  /** 入队一段已经序列化好的文本，受同一个背压上限约束。 */
+  const writeText = (text) => {
+    if (closed) return
+    if (waitingDrain || backlog.length) {
+      const bytes = Buffer.byteLength(text)
+      pendingBytes += bytes
+      backlog.push({ text, bytes })
+      if (pendingBytes > maxPendingBytes) abort()
+      return
+    }
+    // 这一笔已经交给 socket 了；write 返回 false 只说明缓冲满了，后面的入队。
+    if (!push(text)) waitingDrain = true
   }
 
   const write = (event) => {
     if (closed) return
-    try {
-      res.write(`event: task\ndata: ${JSON.stringify(event)}\n\n`)
-    } catch {
-      // 写失败通常是客户端断开。收尾即可——任务不受影响。
-      finish()
-    }
+    writeText(`event: task\ndata: ${JSON.stringify(event)}\n\n`)
+  }
+
+  const finish = () => {
+    if (closed) return
+    closed = true
+    backlog.length = 0
+    pendingBytes = 0
+    clearInterval(keepalive)
+    unsubscribe()
+    // 客户端可能已经先断了，end() 报错无所谓。
+    try { res.end() } catch { /* 已关闭 */ }
   }
 
   // seq 去重：订阅和回放之间有重叠窗口，同一条事件可能两边都来。
@@ -73,7 +150,14 @@ export function streamTask({ store, id, res, keepaliveMs = KEEPALIVE_MS }) {
       seen.add(seq)
     }
     write(event)
-    if (event?.type === 'terminal' && isTerminal(event.status)) finish()
+    if (event?.type === 'terminal' && isTerminal(event.status)) {
+      // 显式记账：兜底的合成 terminal 只看这一位。旧代码靠「回放里没有 terminal」
+      // 判断，日志轮转后排队取消任务的终态正好被转掉，就会永远等下去。
+      terminalSent = true
+      // 积压没放完就排队等 drain 再收尾；否则立即结束。
+      if (backlog.length || waitingDrain) ending = true
+      else finish()
+    }
   }
 
   const deliver = (event) => {
@@ -94,6 +178,8 @@ export function streamTask({ store, id, res, keepaliveMs = KEEPALIVE_MS }) {
   res.on('close', () => {
     if (!closed) {
       closed = true
+      backlog.length = 0
+      pendingBytes = 0
       clearInterval(keepalive)
       unsubscribe()
     }
@@ -112,11 +198,11 @@ export function streamTask({ store, id, res, keepaliveMs = KEEPALIVE_MS }) {
       if (closed) return
     }
     flush()
-    // 已经结束的任务：回放里若没有终态事件（老数据 / 日志被轮转掉），
-    // 补一条当前状态的终态，免得客户端一直挂着等。
-    if (!closed) {
+    // 已经结束的任务：本次连接还没交过终态（老数据 / 日志被轮转掉 / 排队取消后
+    // 才连上来），补一条当前状态的终态，免得客户端一直挂着等。
+    if (!closed && !terminalSent) {
       const task = await store.get(id).catch(() => undefined)
-      if (!closed && task && isTerminal(task.status)) {
+      if (!closed && !terminalSent && task && isTerminal(task.status)) {
         send({ seq: Number.MAX_SAFE_INTEGER, at: task.updated_at, task_id: id, type: 'terminal', status: task.status, ...(task.result !== undefined && { result: task.result }), ...(task.error && { error: task.error }), ...(task.clarification && { clarification: task.clarification }), ...(task.cancellation && { cancellation: task.cancellation }) })
       }
     }
@@ -126,7 +212,8 @@ export function streamTask({ store, id, res, keepaliveMs = KEEPALIVE_MS }) {
   // unref 让定时器不拖住进程退出。
   keepalive = setInterval(() => {
     if (closed) return
-    try { res.write(': keepalive\n\n') } catch { finish() }
+    // 心跳也走同一个队列：它同样是往响应里写字节，绕过队列就成了背压的漏口。
+    writeText(': keepalive\n\n')
   }, keepaliveMs)
   keepalive.unref?.()
 

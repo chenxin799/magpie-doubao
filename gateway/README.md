@@ -56,7 +56,25 @@ On restart, persisted `queued` and `running` tasks become `interrupted` and are
 never automatically re-dispatched. Cancelling a running request only aborts the
 local request; the upstream may continue, so its stopped state is not claimed.
 Terminal records are pruned after `DOUBAO_TASK_RETENTION_DAYS` days (default 7,
-clamped to 1-365). Data is stored in `DOUBAO_GATEWAY_DATA` or
+clamped to 1-365). Pruning runs once at startup and then on a timer
+(`DOUBAO_GATEWAY_PRUNE_INTERVAL_MS`, default 5 min, `0` disables the timer; it
+is unref'd so it never keeps the process alive), never on a request path: a
+`GET` poll stays O(1) instead of walking the data directory.
+
+The queue is bounded on both depth and bytes. A submit that would exceed
+`DOUBAO_GATEWAY_QUEUE_DEPTH` (default 50) queued tasks or
+`DOUBAO_GATEWAY_QUEUE_BYTES` (default 256 MiB) of queued request bodies is
+rejected with `429` (`error.type: queue_full`) instead of being held in memory;
+`0` disables either limit. Queued bodies count against the byte limit only
+until the task starts.
+
+`POST /v1/tasks` honours an `Idempotency-Key` header: the same key with the same
+body returns the existing task instead of starting a second one, and the same
+key with a different body gets `409` (`error.type: idempotency_conflict`). Keys
+are capped at 256 characters (`400` beyond that), survive restarts with the task
+record, and expire together with it in the retention prune.
+
+Data is stored in `DOUBAO_GATEWAY_DATA` or
 `$XDG_STATE_HOME/magpie-doubao-gateway` (default `~/.local/state/...`) with
 owner-only directory/file permissions. The request body limit is configurable
 with `DOUBAO_GATEWAY_MAX_BODY_BYTES` (default 2 MiB, max 20 MiB).
@@ -84,6 +102,13 @@ data: {"seq":3,"at":"2026-12-06T06:05:34.131Z","task_id":"...","type":"progress"
 (`{ status, result? | error? | clarification? | cancellation? }`). `progress`
 and `artifacts` are full snapshots, so the last one you receive is always the
 current value. The server sends `: keepalive` every 15 s.
+
+Each connection has its own output buffer. When the socket cannot take more
+(the response stream returns `false`), further frames — keepalives included —
+wait for `drain` instead of piling up in the gateway. A client that stops
+reading altogether is disconnected once its backlog passes
+`DOUBAO_GATEWAY_STREAM_BUFFER_BYTES` (default 8 MiB); only the connection and
+its subscription go, the task keeps running.
 
 **Disconnecting the stream does not cancel the task.** The task keeps running in
 the store's queue; use `DELETE /v1/tasks/:id` to stop it.
@@ -150,6 +175,10 @@ Every knob, with the value used when the variable is unset.
 | `DOUBAO_GATEWAY_DATA` | `$XDG_STATE_HOME/magpie-doubao-gateway` (≈ `~/.local/state/…`) | Task records and the event log. |
 | `DOUBAO_GATEWAY_MAX_BODY_BYTES` | 2 MiB (max 20 MiB) | Request body limit; larger bodies get `413`. |
 | `DOUBAO_GATEWAY_EVENT_LOG_BYTES` | 1 MiB (max 256 MiB) | Per-task event log size before it rotates once. |
+| `DOUBAO_GATEWAY_QUEUE_DEPTH` | 50 | Queued tasks allowed before `429`; `0` disables. |
+| `DOUBAO_GATEWAY_QUEUE_BYTES` | 256 MiB | Queued request bodies allowed in total before `429`; `0` disables. |
+| `DOUBAO_GATEWAY_STREAM_BUFFER_BYTES` | 8 MiB | Per-SSE-connection backlog before the slow client is disconnected. |
+| `DOUBAO_GATEWAY_PRUNE_INTERVAL_MS` | 300000 | Retention prune interval; `0` disables the timer (startup prune still runs). |
 | `DOUBAO_TASK_RETENTION_DAYS` | 7 (1–365) | How long finished task records and logs are kept. |
 | `DOUBAO_TASK_MIN_GAP_MS` | 3000 | Minimum gap between task-lane upstream requests; `0` disables it. |
 | `DOUBAO_MIN_GAP_MS` | 0 | Same, for the normal-chat lane. |

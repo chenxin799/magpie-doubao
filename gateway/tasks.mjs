@@ -1,10 +1,14 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createEventLog } from './events.mjs'
 
 const MAX_RESULT_CHARS = 2_000_000
+const MAX_IDEMPOTENCY_KEY_CHARS = 256
+const DEFAULT_QUEUE_DEPTH = 50
+const DEFAULT_QUEUE_BYTES = 256 * 1024 * 1024
+const DEFAULT_PRUNE_INTERVAL_MS = 300_000
 
 /** 终态：到达这些状态之后 SSE 连接就可以关了，任务也不会再动。 */
 export const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'interrupted', 'clarification_required'])
@@ -25,6 +29,24 @@ function eventLogBytes() {
   return Number.isFinite(bytes) && bytes > 0 ? Math.min(bytes, 256 * 1024 * 1024) : 1024 * 1024
 }
 
+/** 队列深度上限，默认 50（DOUBAO_GATEWAY_QUEUE_DEPTH 可改，0 表示不限）。 */
+function queueDepthLimit() {
+  const value = Number(process.env.DOUBAO_GATEWAY_QUEUE_DEPTH ?? DEFAULT_QUEUE_DEPTH)
+  return Number.isFinite(value) && value >= 0 ? Math.floor(Math.min(value, 1_000_000)) : DEFAULT_QUEUE_DEPTH
+}
+
+/** 排队请求体的总字节上限，默认 256 MiB（DOUBAO_GATEWAY_QUEUE_BYTES 可改，0 表示不限）。 */
+function queueBytesLimit() {
+  const value = Number(process.env.DOUBAO_GATEWAY_QUEUE_BYTES ?? DEFAULT_QUEUE_BYTES)
+  return Number.isFinite(value) && value >= 0 ? Math.min(value, 16 * 1024 * 1024 * 1024) : DEFAULT_QUEUE_BYTES
+}
+
+/** 定时 prune 的间隔，默认 5 分钟（DOUBAO_GATEWAY_PRUNE_INTERVAL_MS 可改，0 关掉定时器）。 */
+function pruneIntervalMs() {
+  const value = Number(process.env.DOUBAO_GATEWAY_PRUNE_INTERVAL_MS ?? DEFAULT_PRUNE_INTERVAL_MS)
+  return Number.isFinite(value) && value >= 0 ? Math.min(value, 24 * 3600_000) : DEFAULT_PRUNE_INTERVAL_MS
+}
+
 function scrub(value, key = '') {
   if (/^(?:sessionid(?:_ss)?|ttwid|access[_-]?token|refresh[_-]?token|security[_-]?token|authorization|cookie|credential|signature|secret)$/i.test(key)) return '[REDACTED]'
   if (Array.isArray(value)) return value.map((item) => scrub(item, key))
@@ -41,7 +63,7 @@ function scrub(value, key = '') {
 }
 
 export class TaskStore {
-  constructor({ dir = dataDir(), run, eventLogBytes: bytes = eventLogBytes() } = {}) {
+  constructor({ dir = dataDir(), run, eventLogBytes: bytes = eventLogBytes(), queueDepthLimit: depth = queueDepthLimit(), queueBytesLimit: queueBytes = queueBytesLimit(), pruneIntervalMs: pruneEvery = pruneIntervalMs() } = {}) {
     this.dir = dir
     this.run = run
     this.tasks = new Map()
@@ -49,6 +71,14 @@ export class TaskStore {
     this.queue = []
     this.running = false
     this.inputs = new Map()
+    this.queueDepthLimit = depth
+    this.queueBytesLimit = queueBytes
+    this.pruneIntervalMs = pruneEvery
+    // 排队请求体占的字节数，submit() 时加、任务开始 / 取消 / 失败时减。
+    this.queuedBytes = 0
+    // Idempotency-Key → { taskId, hash }。任务被 prune 时一起删掉。
+    this.idempotency = new Map()
+    this.pruneTimer = undefined
     // 事件日志与任务文件同根，放在 events/ 下（见 events.mjs 的轮转说明）。
     this.events = createEventLog({ dir: join(dir, 'events'), maxBytes: bytes })
     // 每条事件的 seq，按任务计。SSE 用它排顺序，重启后从日志末尾接着走。
@@ -57,7 +87,7 @@ export class TaskStore {
     this.listeners = new Map()
     // 任务 id → 尚未落完的那次 persist。见 persist() 的说明。
     this.persists = new Map()
-    this.ready = this.initialize()
+    this.ready = this.initialize().then(() => this.startPruneTimer())
   }
 
   /**
@@ -115,9 +145,34 @@ export class TaskStore {
           await this.emit(task, 'terminal', { status: task.status, error: task.error })
         }
         this.tasks.set(task.id, task)
+        // 幂等键随任务记录一起恢复，重启后重试同一个提交仍拿到同一个任务。
+        if (task.idempotencyKey && task.idempotencyHash) {
+          this.idempotency.set(task.idempotencyKey, { taskId: task.id, hash: task.idempotencyHash })
+        }
       } catch { /* ignore invalid task records */ }
     }
     await this.prune()
+  }
+
+  /**
+   * 定时 prune。
+   *
+   * prune 一次要看全部任务、还要逐个 unlink，挂在每次 GET /v1/tasks/:id 上
+   * 会让轮询变成 O(n) 的磁盘操作，所以只留启动时一次 + 这个定时器。unref 是
+   * 必须的：网关不该因为这个定时器而退不掉（测试、脚本里尤其明显）。
+   */
+  startPruneTimer() {
+    if (!(this.pruneIntervalMs > 0) || this.pruneTimer) return this.pruneTimer
+    this.pruneTimer = setInterval(() => {
+      this.prune().catch((error) => console.warn(`[gateway] 清理过期任务失败：${error?.message ?? error}`))
+    }, this.pruneIntervalMs)
+    this.pruneTimer.unref?.()
+    return this.pruneTimer
+  }
+
+  stopPruneTimer() {
+    if (this.pruneTimer) clearInterval(this.pruneTimer)
+    this.pruneTimer = undefined
   }
 
   /**
@@ -146,22 +201,88 @@ export class TaskStore {
         this.tasks.delete(id)
         await unlink(join(this.dir, `${id}.json`)).catch(() => {})
         await this.events.remove(id).catch(() => {})
+        // 幂等键跟着任务一起过期，否则重试一个很久以前的请求会拿到 404 的 id。
+        // 只删指向这个任务的映射：同键可能在旧任务过期后已经建了新任务。
+        if (task.idempotencyKey && this.idempotency.get(task.idempotencyKey)?.taskId === id) {
+          this.idempotency.delete(task.idempotencyKey)
+        }
       }
     }
   }
 
-  async submit(body) {
+  /**
+   * 记下这次提交的幂等键，并判断是不是重复。
+   *
+   * 返回 { taskId } 表示同键同 body 已经提交过，调用方该回同一个任务；
+   * 返回 { conflict: true } 表示同键不同 body；返回 { ready: true } 表示这是
+   * 第一次见这个键，调用方该继续提交。
+   */
+  idempotencyState(key, body) {
+    if (!key) return { ready: true }
+    if (typeof key !== 'string' || key.length > MAX_IDEMPOTENCY_KEY_CHARS) {
+      return { invalid: true }
+    }
+    const hash = createHash('sha256').update(JSON.stringify(body ?? null)).digest('hex')
+    const prior = this.idempotency.get(key)
+    if (!prior) return { ready: true, hash }
+    if (prior.hash !== hash) return { conflict: true }
+    return { taskId: prior.taskId }
+  }
+
+  /**
+   * 提交一个任务。
+   *
+   * 排队有两条上限：深度（多少个还没开始的请求）与排队请求体的总字节数。
+   * 超了直接拒，而不是先把请求体收下来再等——this.inputs 留的是完整请求体，
+   * 不拒的话排队本身就是一段无界内存。拒的时候抛 429，由路由层转成响应。
+   *
+   * options.idempotencyKey 存在时，同键同 body 返回已存在的任务 id；同键不同
+   * body 抛 409。键只保留到对应任务被 prune 为止（见 prune()）。
+   */
+  async submit(body, { idempotencyKey } = {}) {
     await this.ready
+    const idempotency = this.idempotencyState(idempotencyKey, body)
+    if (idempotency.invalid) throw Object.assign(new Error('idempotency key too long'), { status: 400 })
+    if (idempotency.conflict) throw Object.assign(new Error('idempotency key reused with a different body'), { status: 409 })
+    if (idempotency.taskId) {
+      const existing = this.tasks.get(idempotency.taskId)
+      if (existing) return this.view(existing)
+    }
+
+    const bytes = Buffer.byteLength(JSON.stringify(body ?? null))
+    const queued = this.queue.length
+    const depthLimit = this.queueDepthLimit
+    const bytesLimit = this.queueBytesLimit
+    if ((depthLimit > 0 && queued >= depthLimit) || (bytesLimit > 0 && this.queuedBytes + bytes > bytesLimit)) {
+      throw Object.assign(new Error('task queue is full'), { status: 429 })
+    }
+
     const id = randomUUID()
     const now = new Date().toISOString()
     const task = { id, status: 'queued', created_at: now, updated_at: now, progress: [], artifacts: [] }
+    if (idempotencyKey) {
+      task.idempotencyKey = idempotencyKey
+      task.idempotencyHash = idempotency.hash
+    }
     this.tasks.set(id, task)
     this.inputs.set(id, body)
+    this.queuedBytes += bytes
+    if (idempotencyKey) this.idempotency.set(idempotencyKey, { taskId: id, hash: idempotency.hash })
     await this.persist(task)
     await this.emit(task, 'status', { status: 'queued' })
     this.queue.push(id)
     this.pump()
     return this.view(task)
+  }
+
+  /** 取出排队请求体时要同步记账，否则字节上限只增不减。 */
+  takeInput(id) {
+    const body = this.inputs.get(id)
+    if (body !== undefined) {
+      this.inputs.delete(id)
+      this.queuedBytes = Math.max(0, this.queuedBytes - Buffer.byteLength(JSON.stringify(body ?? null)))
+    }
+    return body
   }
 
   view(task) {
@@ -218,7 +339,7 @@ export class TaskStore {
 
   async get(id) {
     await this.ready
-    await this.prune()
+    // prune 不在这里：轮询 GET 不该是 O(n) 的磁盘操作，清理走启动时和定时器。
     // 等这个任务最近的落盘结束：状态在内存里先变、文件后写，
     // 中间的读者会拿到「内存是新状态、文件还是旧的」这种不一致的一瞬。
     await (this.persists.get(id) ?? Promise.resolve())
@@ -234,7 +355,7 @@ export class TaskStore {
       task.status = 'cancelled'
       task.completed_at = new Date().toISOString()
       task.updated_at = task.completed_at
-      this.inputs.delete(id)
+      this.takeInput(id)
       await this.persist(task)
       await this.emit(task, 'terminal', { status: 'cancelled' })
     } else if (task.status === 'running') {
@@ -255,7 +376,8 @@ export class TaskStore {
         while (this.queue.length) {
           const id = this.queue.shift()
           const task = this.tasks.get(id)
-          if (!task || task.status !== 'queued') continue
+          // 排队时被 DELETE 掉的任务：状态已由 cancel() 收尾，不该再跑一遍。
+          if (!task || task.status !== 'queued') { this.takeInput(id); continue }
           const controller = new AbortController()
           this.controllers.set(id, controller)
           task.status = 'running'
@@ -264,7 +386,7 @@ export class TaskStore {
           await this.persist(task)
           await this.emit(task, 'status', { status: 'running', started_at: task.started_at })
           try {
-            const result = await this.run(this.inputs.get(id), controller.signal, (update) => this.update(id, update))
+            const result = await this.run(this.takeInput(id), controller.signal, (update) => this.update(id, update))
             if (controller.signal.aborted) {
               task.status = 'interrupted'
               task.error = '已请求取消；上游是否停止未知。'
@@ -281,7 +403,7 @@ export class TaskStore {
             }
             task.error = controller.signal.aborted ? '已请求取消；上游是否停止未知。' : scrub(error?.code || 'task_failed').slice(0, 200)
           } finally {
-            this.inputs.delete(id)
+            this.takeInput(id)
             this.controllers.delete(id)
             task.updated_at = task.completed_at = new Date().toISOString()
             // 先落任务文件再写终态事件：任务文件是权威状态（GET 与重启都以它为准），
