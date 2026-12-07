@@ -24,6 +24,10 @@ import { getFileUrls, downloadSandboxFile, listSyncFiles } from './sandbox-files
 const CHAT_TIMEOUT_MS = 180_000
 const OFFICE_TASK_TIMEOUT_MS = 6 * 60 * 60_000
 const MAX_PENDING_CLARIFICATIONS = 64
+// 暂存的 rawBlock 只在这段时间内可回填。上游等澄清的时间远短于此，超过这个
+// 时间还没答，那条任务实际上已经没人接续了——再拿旧 block 回填，POST 会回
+// ok:true 但什么都没接上。过期就明确回 410，别让调用方以为填成功了。
+export const CLARIFY_TTL_MS = 30 * 60_000
 
 /** 409 澄清后暂存原始 10082 block，供随后 POST /v1/doubao/ask_human 按 clarify_id 回填。 */
 const pendingClarifications = new Map()
@@ -50,6 +54,20 @@ function rememberClarification(clarifyId, rawBlock) {
   pendingClarifications.set(String(clarifyId), { rawBlock, savedAt: Date.now() })
 }
 
+/**
+ * 按 clarify_id 取暂存的 block。
+ * 过期的顺手删掉并返回 { expired: true }，调用方据此回 410 clarify_expired。
+ */
+function takeClarification(clarifyId) {
+  const entry = pendingClarifications.get(clarifyId)
+  if (!entry) return undefined
+  if (!(Date.now() - (entry.savedAt ?? 0) < CLARIFY_TTL_MS)) {
+    pendingClarifications.delete(clarifyId)
+    return { expired: true }
+  }
+  return entry
+}
+
 async function readJsonBody(request) {
   try { return await request.json() }
   catch (cause) { throw new ProviderError(`请求不是合法 JSON：${cause.message}`, 400, 'invalid_json', { cause }) }
@@ -59,7 +77,20 @@ async function handleAskHumanRequest(session, request, signal) {
   const body = await readJsonBody(request)
 
   const clarifyId = String(body?.clarify_id ?? body?.clarifyId ?? '')
-  const rawBlock = body?.raw_block ?? body?.rawBlock ?? pendingClarifications.get(clarifyId)?.rawBlock
+  // 调用方直接传了 raw_block 就不查暂存：那是它自己带着的，不存在过期问题。
+  const submitted = body?.raw_block ?? body?.rawBlock
+  let pending
+  if (!submitted && clarifyId) {
+    pending = takeClarification(clarifyId)
+    if (pending?.expired) {
+      throw new ProviderError(
+        `clarify_id=${clarifyId} 已超过 ${Math.round(CLARIFY_TTL_MS / 60_000)} 分钟有效期，任务那边的澄清窗口已经关了；请重新发起任务。`,
+        410,
+        'clarify_expired',
+      )
+    }
+  }
+  const rawBlock = submitted ?? pending?.rawBlock
   if (!rawBlock || typeof rawBlock !== 'object') {
     throw new ProviderError(
       clarifyId

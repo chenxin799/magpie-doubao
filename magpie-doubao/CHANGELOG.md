@@ -1,5 +1,15 @@
 # Changelog
 
+## 未发布
+
+**修复**
+
+- `provider.models` 不再每次强制刷新目录：默认读会话上的 300 秒缓存（失败后 10 分钟退避）。显式刷新入口：环境变量 `DOUBAO_MODELS_REFRESH=1`，或 `auth.loader()` 返回的 `catalog({ refresh: true })`。
+- 409 澄清暂存的 rawBlock 加了 30 分钟有效期：过期的 `clarify_id` 回 `410 clarify_expired`，不再拿旧 block 回填一个已经没有任务接续的请求；调用方自带 `raw_block` 时不受此限。
+- `session.ready()` 重读保管库的间隔从 60 秒收到 15 秒（`READY_TTL_MS`）：重新登录后新 Cookie 最多等十几秒就生效。
+- 临时会话补扫的单飞守卫改为比对这次起的 promise，不再依赖会被重写的实例字段 `this.sweep`；补扫中途又有人 `begin()` 时守卫能被正确重置。
+- 删掉几处没人用的代码：`index.mjs` 里未使用的 `importDesktop`、`prepared.ignored`、没人调的 `closeVerifyWindow` / `hasVerifyWindow` 及只给它们用的 `userClosed`。`baseURL` / `apiKey` 字面量收进 `lib/models.mjs` 的 `API_BASE`。
+
 ## 0.2.4 - 2026-12-07
 
 **修复（相对 0.2.3）**

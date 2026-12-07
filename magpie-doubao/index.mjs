@@ -15,9 +15,8 @@
  *
  * 导出只有这一个函数——入口模块导出的每个函数都会被当成插件调用。
  */
-import { buildProvider, buildModels, magpieModels } from './lib/models.mjs'
+import { buildProvider, buildModels, magpieModels, API_BASE } from './lib/models.mjs'
 import { DesktopSession, FALLBACK_BOT } from './lib/session.mjs'
-import { importDesktop } from './lib/desktop.mjs'
 import { cookiesFromHeader, clientInfoFromCookies } from './lib/cookie-import.mjs'
 import { cookiesFromDebugPort, launchDebugBrowser } from './lib/cdp.mjs'
 import { saveAccount, loadAccount, listAccounts, removeAccount } from './lib/vault.mjs'
@@ -28,6 +27,14 @@ import { ProviderError } from './lib/errors.mjs'
 import { icon } from './lib/icon.mjs'
 
 export const PROVIDER = 'doubao'
+
+/** DOUBAO_MODELS_REFRESH=1 时 provider.models 跳过目录缓存，立即重读上游。
+ *  平时不设，让 magpie 反复打开模型列表也只读缓存（lib/session.mjs 的 300 秒 TTL
+ *  与失败退避）。 */
+function modelsRefreshForced() {
+  const flag = String(process.env.DOUBAO_MODELS_REFRESH ?? '').trim().toLowerCase()
+  return flag === '1' || flag === 'true' || flag === 'yes'
+}
 
 /** 校验一个凭据能不能用，顺便拿到 uid / 名字 / bot */
 async function verify(session) {
@@ -287,7 +294,7 @@ export default async function DoubaoPodPlugin(input = {}) {
 
       async loader(getAuth) {
         return {
-          baseURL: 'https://www.doubao.com/v1',
+          baseURL: API_BASE,
           apiKey: 'doubao-work-local-session',
           async fetch(input_, init) {
             return chat(sessionFor(await getAuth()), input_, init)
@@ -298,9 +305,10 @@ export default async function DoubaoPodPlugin(input = {}) {
             return chat(sessionFor(await getAuth()), input_, init)
           },
           // 模型目录走同一个账号会话，才能和对话共用它的 300 秒缓存
-          //（DesktopSession 的 catalog / catalogAt）。
-          async catalog() {
-            return sessionFor(await getAuth()).models()
+          //（DesktopSession 的 catalog / catalogAt）。显式刷新传
+          // `catalog({ refresh: true })`；不传就只读缓存。
+          async catalog({ refresh = false } = {}) {
+            return sessionFor(await getAuth()).models(undefined, refresh)
           },
         }
       },
@@ -369,7 +377,11 @@ export default async function DoubaoPodPlugin(input = {}) {
       async models(provider, { auth } = {}) {
         if (!auth) return provider.models
         try {
-          const catalog = await sessionFor(auth).models(undefined, true)
+          // 默认读会话上的 300 秒目录缓存（失败后还有 10 分钟退避）：magpie 每次
+          // 打开模型列表都会调这里，每次都强制刷新等于每次都打 brief_list + /chat，
+          // 最容易撞上游限流。要立即看到新上线的模型时设 DOUBAO_MODELS_REFRESH=1，
+          // 或者用 loader.catalog({ refresh: true })。
+          const catalog = await sessionFor(auth).models(undefined, modelsRefreshForced())
           return magpieModels(catalog, PROVIDER)
         } catch (error) {
           log('warn', `获取豆包工作模型失败：${error?.message}`)

@@ -38,9 +38,11 @@ An agent sends one OpenAI request; Doubao Work runs it in its own cloud sandbox 
   - `doubao_enable_sandbox: true`（顶层或 `extra_body`，默认 `false`）把 `client_option.enable_sandbox` 置为 `true`；`doubao_task_input`（对象或 JSON 字符串，默认 `{"project_context":{}}`）透传 `task_input_json`，用于续跑已有沙箱工作区时带上 `agents_md` / `home_dir` 等环境信息。注意：只开沙箱开关、不带服务端分配的 `sandbox_id` 是否被接受，尚未线上验证。
   - `/chat/completion` 走自建 `node:https` 流式传输，规避 Node 内置 fetch 的 300 秒静默断流，对齐上游 6 小时任务上限。
   - 正文与进度/结果分离，末尾通过 `## 任务执行记录` 交付 `### 进度`、`### 工具结果`（兼容 `display_content` 与 `content` 两种格式）以及 `### 产物文件`（`10020` 下载链接与 `uri`）；意外截断时保留已收到的正文/图片并附 `stream_truncated` 标记。
-- **澄清回填（`10082`）**：支持流中途 `onAskHuman` 回调旁路回填，或返回 `409 task_interaction_required`（含 `clarify_id` 与 `questions`）后调用 `POST /v1/doubao/ask_human` 按选项回填（自由文本答案因抓包未出现字段名，传入会明确报 `400 free_text_unverified`）。
+- **澄清回填（`10082`）**：支持流中途 `onAskHuman` 回调旁路回填，或返回 `409 task_interaction_required`（含 `clarify_id` 与 `questions`）后调用 `POST /v1/doubao/ask_human` 按选项回填（自由文本答案因抓包未出现字段名，传入会明确报 `400 free_text_unverified`）。暂存的澄清块有效期 30 分钟，过期回 `410 clarify_expired`；调用方自带 `raw_block` 时不受此限。
 - **沙箱产物拉取**：支持直接下载 `10020` 返回的签名 HTTPS 链接，或调用 `POST /v1/doubao/fetch_file`（过期时自动通过 `/alice/message/get_file_url` 刷新下载链接）及 `POST /v1/doubao/sandbox_files`。
 - **多账号、额度与风控**：DPAPI / AES-256-GCM 加密保管库、多账号冷却隔离、临时会话租约与延迟清理、只读签到状态展示（保管库在 `%LOCALAPPDATA%\magpie-doubao`；0.2.2 及更早版本的 `magpie-doubao-work-auth` 目录不会自动迁移，升级后重新登录一次即可）。
+- **模型列表走缓存**：`provider.models` 默认读会话上的 300 秒目录缓存（刷新失败另有 10 分钟退避），反复打开模型列表不再每次都打上游。要立即拉最新目录：设 `DOUBAO_MODELS_REFRESH=1`，或用 `auth.loader()` 返回的 `catalog({ refresh: true })`。
+- **重新登录 15 秒内生效**：会话最多每 15 秒重读一次保管库（`READY_TTL_MS`），重新登录后新 Cookie 不用再等一分钟。
 
 ## 边界说明
 
