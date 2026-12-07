@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.2.5 - 2026-12-07
+
+**修复**
+
+- `provider.models` 不再每次强制刷新目录：默认读会话上的 300 秒缓存（失败后 10 分钟退避）。显式刷新入口：环境变量 `DOUBAO_MODELS_REFRESH=1`，或 `auth.loader()` 返回的 `catalog({ refresh: true })`。
+- 409 澄清暂存的 rawBlock 加了 30 分钟有效期：过期的 `clarify_id` 回 `410 clarify_expired`，不再拿旧 block 回填一个已经没有任务接续的请求；调用方自带 `raw_block` 时不受此限。
+- `session.ready()` 重读保管库的间隔从 60 秒收到 15 秒（`READY_TTL_MS`）：重新登录后新 Cookie 最多等十几秒就生效。
+- 临时会话补扫的单飞守卫改为比对这次起的 promise，不再依赖会被重写的实例字段 `this.sweep`；补扫中途又有人 `begin()` 时守卫能被正确重置。
+- 删掉几处没人用的代码：`index.mjs` 里未使用的 `importDesktop`、`prepared.ignored`、没人调的 `closeVerifyWindow` / `hasVerifyWindow` 及只给它们用的 `userClosed`。`baseURL` / `apiKey` 字面量收进 `lib/models.mjs` 的 `API_BASE`。
+
+**新增：会话复用（插件侧）**
+
+- 同一段对话的后续轮次现在复用同一个豆包会话：第二轮起不再每轮新建会话，而是带上已拿到的 `conversation_id`（`need_create_conversation=false`），`last_message_index` 接着上一轮。对你来说，连问同一件事时首字响应更快，也更省建会话的开销。
+- 实现上只有一句话：上一轮结束时就把「下一轮要查的键」存进注册表，写入后接一次过期清理。
+- 已知限制：插件每轮结束会删掉它正在复用的那个会话，复用依赖上游短时间内仍保留上下文这一行为；上游偶发的 `replaced_stream` 撤回会让当轮断链，下一轮会自动新建会话继续。
+
+**网关新增（网关只在仓库里，不随 npm 包安装）**
+
+- 异步任务接口新增 `GET /v1/tasks` 任务列表（按状态过滤、分页）；`GET /health` 新增队列深度、运行中任务数与日志字节；MCP 工具从 3 个增加到 5 个（新增 `doubao_list_tasks`、`doubao_wait_task`，丢了任务 id 也能找回来、等出终态）。
+- 提交任务支持 `Idempotency-Key`：网络重试带同一个键重复提交，返回同一个任务 id，不会跑两遍；同一个键配了不一样的 body 则回 `409`。
+- 队列新增深度与字节上限（默认 50 个 / 256 MiB，`DOUBAO_GATEWAY_QUEUE_DEPTH` / `DOUBAO_GATEWAY_QUEUE_BYTES` 可调），超了回 `429`；慢客户端 SSE 积压超 8 MiB 会被断开（`DOUBAO_GATEWAY_STREAM_BUFFER_BYTES` 可调）；过期清理改为进程启动加定时器（`DOUBAO_GATEWAY_PRUNE_INTERVAL_MS` 可调，设 0 关掉定时器）。
+
+**网关安全**
+
+- 非 loopback 的 `Origin` 一律 `403`：浏览器里别的网页不能再借你的网关花额度。
+- `POST` 的 content-type 必须是 JSON，否则 `415`。
+- 设置 `DOUBAO_GATEWAY_TOKEN` 后，所有 `/v1/*` 需要 Bearer token（`/health` 不需要）；不设则零配置照常使用。
+
+**网关错误**
+
+- 上游的真实状态码与错误体原样透传（原来一律压成 `502`）：排错时能看到豆包真正说什么，而不是一个笼统的网关错误。
+- 提交时缺 `model` 或 `messages` 直接回 `400` 并指出缺哪个字段，不用再猜。
+
+**测试与 CI**
+
+- 插件测试 311 → 378 条、网关 33 → 59 条；CI 每次 push / PR 都跑两套测试（Node 20/22/24），发布前也跑；actions 钉到具体 SHA；GitHub Packages 镜像拆成独立 job。
+
 ## 0.2.4 - 2026-12-07
 
 **修复（相对 0.2.3）**

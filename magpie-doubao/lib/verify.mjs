@@ -19,6 +19,10 @@
  *
  * 想恢复自动开窗，设环境变量 DOUBAO_VERIFY_WINDOW=auto。
  *
+ * 窗口关掉后会不会又弹：同一账号 60 秒内最多自动尝试一次（ATTEMPT_COOLDOWN）。
+ * 用户手动关掉窗口后，协议里没有「别再弹」的信号（CDP 拿不到可靠的关闭事件），
+ * 所以这里只靠节流兜底：关窗这一轮冷却结束前最多再试一次。
+ *
  * 不做的事：不模拟点击、不自动发消息、不碰验证码。
  * 那些是把风控当对手，只会让账号被封得更久。
  */
@@ -37,12 +41,6 @@ const openWindows = new Map()
 
 /** 上次尝试开窗口的时间，按账号记。防止一个反复失败的重试把窗口弹爆。 */
 const lastAttempt = new Map()
-
-/**
- * 用户主动关掉的账号。关掉之后这一轮冷却里不再自动重开——
- * issue #24 里用户反馈的就是「关掉后每分钟又弹一次」。
- */
-const userClosed = new Map()
 
 /** 同一个账号两次尝试开窗口至少隔这么久 */
 const ATTEMPT_COOLDOWN = 60_000
@@ -66,10 +64,6 @@ export async function openVerifyWindow(session, { userInitiated = false } = {}) 
   }
 
   if (!userInitiated) {
-    // 用户主动关过，就别再自作主张开
-    if (userClosed.has(uid)) {
-      return { opened: false, reason: '用户关掉了窗口' }
-    }
     // 一个请求失败后 magpie 会换账号重试，同账号也可能被连着打几次。
     // 不节流的话每次失败都会弹一个新窗口出来。
     const last = lastAttempt.get(uid) ?? 0
@@ -78,7 +72,6 @@ export async function openVerifyWindow(session, { userInitiated = false } = {}) 
     }
   }
   lastAttempt.set(uid, Date.now())
-  userClosed.delete(uid)
 
   // 把账号的 Cookie 写成浏览器能读的形式。
   // Chrome 的 --user-data-dir 是空目录，不灌 Cookie 打开就是未登录状态，
@@ -134,31 +127,6 @@ async function writeCookies(port, cookies) {
 }
 
 /**
- * 关掉这个账号的验证窗口。
- *
- * @param {object} session
- * @param {object} [options]
- * @param {boolean} [options.byUser] 是用户关的。记下来，这一轮冷却里别自动重开。
- */
-export async function closeVerifyWindow(session, { byUser = false } = {}) {
-  const uid = session.binding?.uid
-  const browser = uid ? openWindows.get(uid) : undefined
-  if (!browser) return false
-  openWindows.delete(uid)
-  // 关掉之后允许立刻重开：用户可能是点错了或想换个方式
-  lastAttempt.delete(uid)
-  // 用户明确关掉了，就不要再自作主张弹出来（issue #24）
-  if (byUser && uid) userClosed.set(uid, Date.now())
-  try { await browser.close() } catch { /* 已经关了 */ }
-  return true
-}
-
-/** 有没有开着的窗口 */
-export function hasVerifyWindow(session) {
-  return openWindows.has(session.binding?.uid)
-}
-
-/**
  * 风控时给用户的提示。
  *
  * 默认只给文字 + 手动触发方式，不自动开窗（issue #24）。
@@ -172,4 +140,4 @@ export function verifyHint(session) {
   return '打开 https://www.doubao.com/chat/ 发一句话即可解除验证；验证通过后插件会自动探测并恢复。'
 }
 
-export const _internal = { openWindows, userClosed }
+export const _internal = { openWindows }

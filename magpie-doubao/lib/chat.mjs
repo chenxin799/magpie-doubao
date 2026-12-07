@@ -13,7 +13,7 @@ import { ProviderError, errorResponse } from './errors.mjs'
 import { BASE, TASK_LANE } from './session.mjs'
 import { ConversationLease } from './lease.mjs'
 import { openVerifyWindow, autoWindowEnabled, verifyHint } from './verify.mjs'
-import { ConversationRegistry, conversationKey } from './context.mjs'
+import { ConversationRegistry, conversationKey, nextRoundKey } from './context.mjs'
 import { uploadImage, uploadFile } from './image.mjs'
 import { loadImage, loadFile } from './image-source.mjs'
 import { responsesToChat, chatToResponses, responsesEventStream } from './responses.mjs'
@@ -24,9 +24,37 @@ import { getFileUrls, downloadSandboxFile, listSyncFiles } from './sandbox-files
 const CHAT_TIMEOUT_MS = 180_000
 const OFFICE_TASK_TIMEOUT_MS = 6 * 60 * 60_000
 const MAX_PENDING_CLARIFICATIONS = 64
+// 暂存的 rawBlock 只在这段时间内可回填。上游等澄清的时间远短于此，超过这个
+// 时间还没答，那条任务实际上已经没人接续了——再拿旧 block 回填，POST 会回
+// ok:true 但什么都没接上。过期就明确回 410，别让调用方以为填成功了。
+export const CLARIFY_TTL_MS = 30 * 60_000
 
 /** 409 澄清后暂存原始 10082 block，供随后 POST /v1/doubao/ask_human 按 clarify_id 回填。 */
 const pendingClarifications = new Map()
+
+/**
+ * 流正常结束后，把「本轮的下一轮键」写进注册表：下一轮一查就命中，不必等 SSE_ACK 那一把
+ * （那把只在同轮重试时用得上）。落盘成功后再 prune 一次（TTL + 数量上限）——
+ * 两件都是 fire-and-forget：放盘/清理失败绝不能影响已到手的回复，也不阻塞响应。
+ */
+function rememberNextRound(registry, key, record) {
+  registry.put(key, record)
+    .then(() => registry.prune())
+    .catch(() => {})
+}
+
+/**
+ * 本轮助手正文：non-stream 直接传已累加的 content；stream 从 tracked() 里把
+ * 正文增量（content，不含 reasoning）拼出来。任务/空串不写下一轮键。
+ */
+function persistNextRound({ prepared, selected, conversation, ctxConversationId, assistantText, lastIndex, registry }) {
+  if (!prepared || prepared.taskMode === true) return
+  if (!ctxConversationId) return
+  if (!assistantText) return
+  const { key: nextKey } = nextRoundKey(conversation, selected, assistantText)
+  if (nextKey === 'empty') return
+  rememberNextRound(registry, nextKey, { conversationId: ctxConversationId, messageIndex: lastIndex + 2 })
+}
 
 /**
  * 测试用：把沙箱产物下载时的连接参数换掉（注入 lookup + 本地自签服务器的 CA）。
@@ -50,6 +78,20 @@ function rememberClarification(clarifyId, rawBlock) {
   pendingClarifications.set(String(clarifyId), { rawBlock, savedAt: Date.now() })
 }
 
+/**
+ * 按 clarify_id 取暂存的 block。
+ * 过期的顺手删掉并返回 { expired: true }，调用方据此回 410 clarify_expired。
+ */
+function takeClarification(clarifyId) {
+  const entry = pendingClarifications.get(clarifyId)
+  if (!entry) return undefined
+  if (!(Date.now() - (entry.savedAt ?? 0) < CLARIFY_TTL_MS)) {
+    pendingClarifications.delete(clarifyId)
+    return { expired: true }
+  }
+  return entry
+}
+
 async function readJsonBody(request) {
   try { return await request.json() }
   catch (cause) { throw new ProviderError(`请求不是合法 JSON：${cause.message}`, 400, 'invalid_json', { cause }) }
@@ -59,7 +101,20 @@ async function handleAskHumanRequest(session, request, signal) {
   const body = await readJsonBody(request)
 
   const clarifyId = String(body?.clarify_id ?? body?.clarifyId ?? '')
-  const rawBlock = body?.raw_block ?? body?.rawBlock ?? pendingClarifications.get(clarifyId)?.rawBlock
+  // 调用方直接传了 raw_block 就不查暂存：那是它自己带着的，不存在过期问题。
+  const submitted = body?.raw_block ?? body?.rawBlock
+  let pending
+  if (!submitted && clarifyId) {
+    pending = takeClarification(clarifyId)
+    if (pending?.expired) {
+      throw new ProviderError(
+        `clarify_id=${clarifyId} 已超过 ${Math.round(CLARIFY_TTL_MS / 60_000)} 分钟有效期，任务那边的澄清窗口已经关了；请重新发起任务。`,
+        410,
+        'clarify_expired',
+      )
+    }
+  }
+  const rawBlock = submitted ?? pending?.rawBlock
   if (!rawBlock || typeof rawBlock !== 'object') {
     throw new ProviderError(
       clarifyId
@@ -261,6 +316,8 @@ export async function chat(session, input, init = {}) {
     async function* tracked() {
       let failure
       let firstDelta = true
+      // 本轮流式正文（只累加 content，不含 reasoning），供正常结束后算下一轮键用。
+      let assistantText = ''
       // readDoubao 正常返回（收到 SSE_REPLY_END）还是抛错结束。任务模式下
       // 前者表示服务端任务已完成，可以立即删；后者可能只是我们这边断了，
       // 上游任务还在跑。
@@ -285,19 +342,28 @@ export async function chat(session, input, init = {}) {
             const id = String(data?.ack_client_meta?.conversation_id ?? '')
             if (/^[1-9]\d*$/.test(id)) {
               ctxConversationId = id
-              if (!prepared.taskMode) {
+              // 首轮 ctxKey 是 empty，put 本就什么都不写：连 prune 也跳过（empty 键不触发）。
+              // 其它情况每写一次就顺手 prune 一次。
+              if (!prepared.taskMode && ctxKey !== 'empty') {
                 registry.put(ctxKey, {
                   conversationId: id,
                   messageIndex: (lastIndex + 2),
-                }).catch(() => {})
+                }).then(() => registry.prune()).catch(() => {})
               }
             }
           }
         }, (usage) => { upstreamUsage = usage }, { taskMode: prepared.taskMode, onAskHuman })) {
           if (firstDelta) { mark('upstreamFirstDelta'); firstDelta = false }
+          assistantText += delta.content ?? ''
           yield delta
         }
         completed = true
+        // 流正常结束才写下一轮键：下一轮用 [本轮 conversation + 本轮助手回复] 一查就命中。
+        // 任务模式、409 澄清、取消/超时/断流/5xx（completed==false）都不写——只留 SSE_ACK 那一把。
+        // 非流式在下面的分支用累加到的 content 写，这里只管流式，避免同一把键写两遍。
+        if (prepared.request.stream) {
+          persistNextRound({ prepared, selected, conversation: prepared.conversation, ctxConversationId, assistantText, lastIndex, registry })
+        }
       } catch (error) {
         failure = error
         // 被风控拦一次就进入冷却，后面的请求别再往上撞
@@ -342,6 +408,8 @@ export async function chat(session, input, init = {}) {
         content += delta.content ?? ''
         reasoning += delta.reasoning_content ?? ''
       }
+      // 非流式的「本轮助手正文」就是累加到的 content（不含 reasoning）。
+      persistNextRound({ prepared, selected, conversation: prepared.conversation, ctxConversationId, assistantText: content, lastIndex, registry })
       const message = decodeReply(content, prepared)
       if (reasoning) message.reasoning_content = reasoning
       const completion = {

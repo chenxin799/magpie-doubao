@@ -133,7 +133,7 @@ curl -N http://127.0.0.1:8080/v1/tasks/<id>/stream  # live progress (SSE)
 curl -X DELETE http://127.0.0.1:8080/v1/tasks/<id>  # cancel
 ```
 
-- **MCP** — `gateway/mcp-stdio.mjs` exposes `doubao_submit_task` / `doubao_get_task` / `doubao_cancel_task`, so an agent can use them as tools directly.
+- **MCP** — `gateway/mcp-stdio.mjs` exposes `doubao_submit_task` / `doubao_get_task` / `doubao_cancel_task` / `doubao_list_tasks` / `doubao_wait_task`, so an agent can use them as tools directly.
 
 Endpoints, event shapes and every environment variable are in [gateway/README.md](gateway/README.md).
 
@@ -181,13 +181,13 @@ Releasing:
 
 ```sh
 # 1) bump the version
-node -e 'const f="magpie-doubao/package.json",fs=require("fs"),p=JSON.parse(fs.readFileSync(f));p.version="0.2.4";fs.writeFileSync(f,JSON.stringify(p,null,2)+"\n")'
+node -e 'const f="magpie-doubao/package.json",fs=require("fs"),p=JSON.parse(fs.readFileSync(f));p.version="0.2.5";fs.writeFileSync(f,JSON.stringify(p,null,2)+"\n")'
 
 # 2) add the changelog heading — the gate compares it to the version
-#    ## 0.2.4 - YYYY-MM-DD
+#    ## 0.2.5 - YYYY-MM-DD
 
 # 3) verify, then push
-node scripts/publish.mjs && git commit -am "0.2.4: <one-line change>" && git push
+node scripts/publish.mjs && git commit -am "0.2.5: <one-line change>" && git push
 ```
 
 Commit messages use `version: one-line change`; pipeline-only changes use `ci:` and skip the publish path entirely because the version does not move.

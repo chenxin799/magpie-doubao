@@ -43,16 +43,18 @@ test('没有 uid 时不开窗', async () => {
   assert.match(r.reason, /uid/)
 })
 
-test('用户关掉窗口后，冷却期内不再自动重开', async () => {
-  const uid = 'test-user-closed'
+test('同一账号 60 秒内不重复尝试开窗，避免重试把窗口弹爆', async () => {
+  const uid = 'test-attempt-cooldown'
   const session = { binding: { uid }, jar: { cookies: new Map() } }
-  // 手动标记成"用户关过"
-  _internal.userClosed.set(uid, Date.now())
   try {
-    const r = await openVerifyWindow(session)
-    assert.equal(r.opened, false, '用户关过就不该自动再开')
-    assert.match(r.reason, /用户关掉/)
+    // 第一次尝试因没有 Cookie 失败，但 lastAttempt 已经记下了
+    const first = await openVerifyWindow(session)
+    assert.equal(first.opened, false)
+    assert.match(first.reason, /Cookie/)
+    const second = await openVerifyWindow(session)
+    assert.equal(second.opened, false)
+    assert.match(second.reason, /刚刚已经尝试过了/)
   } finally {
-    _internal.userClosed.delete(uid)
+    _internal.openWindows.delete(uid)
   }
 })

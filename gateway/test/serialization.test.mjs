@@ -52,7 +52,12 @@ test('regular chat and async task use one fake provider session exclusive queue'
   })
   await firstStarted
   const task = createTaskRunner(loader)({ model: 'm', messages: [{ role: 'user', content: 'task' }] })
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  // 等第二个调用真的发出来再断言它在排队：固定 10ms 在机器忙时连调用都等不到。
+  const arrivedUntil = Date.now() + 10000
+  while (Date.now() < arrivedUntil) {
+    if (calls.length >= 2) break
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
   assert.equal(maxActive, 1)
   assert.equal(arrivals, 1, 'second call must wait in the same provider queue')
   releaseFirst()

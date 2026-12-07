@@ -17,38 +17,31 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 /**
  * 「并行」的判据。
  *
- * 并行这个事实由 counter.maxActive() === 2 直接断言——它证明的是两路请求真的
- * 同时在途，而不是靠秒表推断出来的。耗时断言只用来兜「实现退回了串行」。
+ * 并行这个事实由两条结构断言直接证明，完全不靠秒表：
+ *   maxActive() === N    N 路请求同一时刻在途；
+ *   rounds()    === 1    全部只在同一轮里发完（退回串行会拆成 N 轮）。
  *
- * 耗时上界不再写死毫秒：CI 机器 load 高时，两路并行实测会到 500ms 以上
- * （timer 抖动 + 调度延迟），写死的 380ms 会误报。改成在**同一次测试、同一负载
- * 下**先量一段串行基线（连等两轮 REQUEST_DELAY_MS），再要求并行耗时明显小于
- * 它。负载抖动会同时抬高基线和实测，比例关系不变，所以不会误报；真退回串行时，
- * 并行耗时≈串行基线，断言依旧会挂。
+ * 历史教训：这里曾经用「实测耗时刻 < 同一负载下量的串行基线 × 0.95」兜串行回退。
+ * 比例比写死毫秒稳，但仍然依赖墙钟——整轮套件并发跑时，单条测试被调度抢占就
+ * 会让实测耗时劣化，pristine 73df501 上 6 次里能挂 2 次（实测 425ms vs 基线 406ms）。
+ * 换成轮数之后就与机器忙闲无关了。
  */
 const REQUEST_DELAY_MS = 200
-const PARALLEL_BUDGET_RATIO = 0.95
-
-/** 同一负载下的串行基线：连着等两轮，就是「串行发两路」的实测下界。 */
-async function serialTwoRoundBaseline() {
-  const started = Date.now()
-  await sleep(REQUEST_DELAY_MS)
-  await sleep(REQUEST_DELAY_MS)
-  return Date.now() - started
-}
 
 /** 造一个带并发计数的假 fetcher：每路请求都先等 delay 再回包 */
 function countingFetcher(routes, delay) {
   let active = 0
   let maxActive = 0
-  let allActiveMs = 0
+  let rounds = 0
   const calls = []
   const fetcher = async (url) => {
     const href = String(url)
     calls.push(href)
+    // 从 0 起一段新的「轮」：并行实现只有一轮，退回串行就会变成两轮。
+    // 这是结构判据，不依赖墙钟，CI 负载再高也不会误报。
+    if (active === 0) rounds++
     active++
     maxActive = Math.max(maxActive, active)
-    const startedAt = Date.now()
     try {
       await sleep(delay)
       for (const [match, body] of routes) {
@@ -57,14 +50,13 @@ function countingFetcher(routes, delay) {
       throw new Error(`未预期的请求：${href}`)
     } finally {
       active--
-      allActiveMs += Date.now() - startedAt
     }
   }
   return {
     fetcher,
     calls,
     maxActive: () => maxActive,
-    allActiveMs: () => allActiveMs,
+    rounds: () => rounds,
     // 让同一 counter 复用两次测量（如 initialize 之后单独量 models）时不带上一次的峰值
     resetMax: () => { maxActive = active },
   }
@@ -101,21 +93,23 @@ function officeMenu(models) {
   }
 }
 
-test('(1) initialize 并行发身份与 launch：两路请求重叠，总耗时约一轮', async () => {
+test('(1) initialize 并行发身份与 launch：两路请求重叠，只跑一轮', async () => {
   const { DesktopSession } = await import('../lib/session.mjs')
   const counter = countingFetcher([
     ['/passport/account/info/v2/', () => Response.json({ code: 0, data: { user_id_str: '123456', screen_name: 'Tester' } })],
     ['/alice/user/launch', () => Response.json({ code: 0, data: { assistant_bot_id: '777', country: 'CN', config: { web_id: '123456789', ttwid: 'ttwid-1' } } })],
   ], REQUEST_DELAY_MS)
   const session = new DesktopSession({ uid: '123456', bot: '777' }, { fetcher: counter.fetcher, importer })
-  const baseline = await serialTwoRoundBaseline()
-  const started = Date.now()
   await session.initialize()
-  const elapsed = Date.now() - started
-  // 「确实并行」的主判据是下一行：两路请求同一时刻在途。耗时只兜「退回串行」：
-  // 并行明显小于「连等两轮」的串行基线，真串行时会≈基线而挂掉。
+  // 两个判据都是结构性的，不靠秒表：
+  //   maxActive === 2  两路请求同一时刻在途；
+  //   rounds === 1     只有一轮重叠，退回串行会变成两轮（第二条要等第一条回包才开始）。
+  // 以前还有一条「耗时 < 串行基线 × 0.95」的比例断言：整轮套件并发跑时，
+  // 单条测试被抢占会让耗时劣化而误报（pristine 73df501 上 6 次里挂 2 次），
+  // 所以并发事实改用上面两条断言，不再依赖墙钟。
   assert.equal(counter.maxActive(), 2, '两路请求应同时在途')
-  assert.ok(elapsed < baseline * PARALLEL_BUDGET_RATIO, `并行应明显小于串行基线 ${baseline}ms（×${PARALLEL_BUDGET_RATIO}），实际 ${elapsed}ms`)
+  assert.equal(counter.rounds(), 1, '两路应只跑一轮；退回串行会变成两轮')
+  assert.equal(counter.calls.length, 2, '只该发两路请求')
   assert.equal(session.uid, '123456')
   assert.equal(session.bot, '777')
   assert.equal(session.name, 'Tester')
@@ -138,15 +132,13 @@ test('(2) models 并行发 brief_list 与 /chat：两路重叠，且目录缓存
   ], REQUEST_DELAY_MS)
   const session = new DesktopSession({ uid: '123456', bot: '777' }, { fetcher: counter.fetcher, importer })
   await session.initialize()
-  counter.resetMax() // initialize 的两路也会计入峰值，量 models 前清掉
+  // initialize 的两路也会计入峰值与轮数，量 models 前一起清掉
+  counter.resetMax()
   const callsBefore = counter.calls.length
-  const baseline = await serialTwoRoundBaseline()
-  const started = Date.now()
   const catalog = await session.models(undefined, true)
-  const elapsed = Date.now() - started
-  // 与上一项同理：maxActive 证明两路同时在途，耗时只兜串行回退（同一负载下的串行基线）。
+  // 与上一项同理：结构判据证明两路同时在途且只跑一轮，不依赖墙钟。
   assert.equal(counter.maxActive(), 2, '两路请求应同时在途')
-  assert.ok(elapsed < baseline * PARALLEL_BUDGET_RATIO, `并行应明显小于串行基线 ${baseline}ms（×${PARALLEL_BUDGET_RATIO}），实际 ${elapsed}ms`)
+  assert.equal(counter.rounds(), 2, 'initialize 一轮 + models 一轮，共两轮；退回串行会更多')
   // 两份来源并集：brief 给 DeepSeek，SSR 给 Qwen，基线也在并集里
   assert.ok(catalog.has('deepseek-v4-1-flash'), 'brief_list 的模型应在目录里')
   assert.ok(catalog.has('qwen4-max'), 'SSR 的模型应在目录里')
@@ -211,7 +203,7 @@ test('(3) lease.begin 不等后台补扫：旧记录清理再慢，begin 也立�
   }
 })
 
-test('(4) 分片上传 3 路并发：总耗时小于串行，且 finish 的 part 顺序不变', async () => {
+test('(4) 分片上传 3 路并发：三片同时在途，且 finish 的 part 顺序不变', async () => {
   const { uploadFile, _internal } = await import('../lib/image.mjs')
   const big = Buffer.alloc(2 * _internal.PART_SIZE + 64, 0x41)
   const transferCalls = []
@@ -262,19 +254,7 @@ test('(4) 分片上传 3 路并发：总耗时小于串行，且 finish 的 part
     return Response.json({ Result: { Results: [{ Uri: 'tos-cn-i-ik7evvg4ik/big.pdf' }] } })
   }
   try {
-    // 同一负载下的串行基线：3 片依次「传输 500ms + 算一次 crc32」，就是退回串行
-    // 时这段上传的真实下界。CI 机器 load 高时它会一起变慢，所以按比例比不会误报。
-    const baselineStarted = Date.now()
-    for (let p = 1; p <= 3; p++) {
-      await sleep(500)
-      const off = (p - 1) * _internal.PART_SIZE
-      _internal.crc32(big.subarray(off, Math.min(off + _internal.PART_SIZE, big.length)))
-    }
-    const serialBaseline = Date.now() - baselineStarted
-
-    const started = Date.now()
     const att = await uploadFile(fakeSession, { data: big, name: 'big.pdf' })
-    const elapsed = Date.now() - started
     assert.equal(att.type, 3)
     assert.equal(att.file.size, big.length)
     assert.equal(transferCalls.length, 3, '应发 3 个分片')
@@ -282,9 +262,8 @@ test('(4) 分片上传 3 路并发：总耗时小于串行，且 finish 的 part
       transferCalls.map((c) => Number(new URL(c.url).searchParams.get('part_number'))).sort(),
       [1, 2, 3],
     )
-    // 并发与否由上一行 maxActiveTransfers === 3 直接证明（不靠秒表）；耗时只兜
-    // 「退回串行」：明显小于同一负载下测出的串行基线，真串行时会≈基线而挂掉。
-    assert.ok(elapsed < serialBaseline * PARALLEL_BUDGET_RATIO, `3 路并发应明显小于串行基线 ${serialBaseline}ms（×${PARALLEL_BUDGET_RATIO}），实际 ${elapsed}ms`)
+    // 并发事实由 maxActiveTransfers === 3 直接证明，不靠秒表：
+    // 3 个分片同一时刻在途，退回串行时这个峰值只会是 1。
     assert.equal(maxActiveTransfers, 3, '3 个分片应同时在途')
   } finally {
     globalThis.fetch = originalFetch

@@ -30,10 +30,7 @@ export function prepareRequest(input) {
   if (typeof input.model !== 'string' || !input.model) throw new ProviderError('请求缺少 model。', 400, 'invalid_request')
   if (!Array.isArray(input.messages) || !input.messages.length) throw new ProviderError('请求缺少 messages。', 400, 'invalid_request')
 
-  // 这些采样参数豆包桌面接口没有对应字段，静默忽略比报错更省事，但要记下来
-  const ignored = ['temperature', 'top_p', 'frequency_penalty', 'presence_penalty', 'seed', 'stop', 'logit_bias', 'logprobs', 'top_logprobs']
-    .filter((key) => input[key] !== undefined && input[key] !== null)
-
+  // 这些采样参数豆包桌面接口没有对应字段，静默忽略比报错更省事。
   const messages = input.messages.map(normalizeMessage)
   const tools = Array.isArray(input.tools) && input.tools.length ? input.tools : undefined
   const toolsEnabled = Boolean(tools) && input.tool_choice !== 'none'
@@ -180,7 +177,6 @@ export function prepareRequest(input) {
     structured,
     schema: format?.type === 'json_schema' ? format.json_schema?.schema : undefined,
     jsonObject: format?.type === 'json_object',
-    ignored,
     systemSeen: instructions.length > 0,
     // 只有最后一条用户消息的附件有意义：更早的图和文件已经上传过，不必重复传
     images: lastUserAttachments(conversation, 'images'),
