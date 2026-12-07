@@ -36,6 +36,13 @@ jobs:
     # Pull requests run the test job only; a PR must never publish.
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    # npm publish uses NPM_TOKEN; the GitHub Packages mirror uses GITHUB_TOKEN,
+    # which needs packages: write. Permissions are job-level only — Actions has
+    # no step-level `permissions`, and putting one on a step makes the whole
+    # workflow invalid.
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
 
@@ -111,9 +118,6 @@ jobs:
           node -e "const f='package.json',p=require('./'+f);p.name='@${{ github.repository_owner }}/'+p.name;p.publishConfig={registry:'https://npm.pkg.github.com'};require('fs').writeFileSync(f,JSON.stringify(p,null,2))"
       - name: Publish to GitHub Packages
         if: steps.gate.outputs.publish == 'true'
-        permissions:
-          contents: read
-          packages: write
         working-directory: magpie-doubao/ghp-mirror/package
         run: |
           echo "@${GITHUB_REPOSITORY_OWNER}:registry=https://npm.pkg.github.com" > .npmrc
