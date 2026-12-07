@@ -25,6 +25,11 @@ const LIVE_RECORD_MS = 300_000
 // 后到的 begin 直接加入正在跑的那一个，不另起一个。
 let sweepInFlight = null
 
+/** 测试与诊断用：当前在跑的那次补扫（没有则是 null）。 */
+export function sweepState() {
+  return sweepInFlight
+}
+
 function cacheRoot() {
   if (process.env.DOUBAO_WORK_CACHE) return process.env.DOUBAO_WORK_CACHE
   if (process.platform === 'win32') {
@@ -176,9 +181,15 @@ export class ConversationLease {
     catch (error) { active.delete(this.file); throw error }
     // 挂在实例上只为可观测：生产代码从不等它，测试用它等补扫跑完再断言。
     // 单飞：已有补扫在跑时直接加入它，不另起一个（见 sweepInFlight）。
+    //
+    // 重置守卫比对的是这次起的那个 promise（局部 p），不是 this.sweep：
+    // 后者是可写的实例字段，每次 begin() 末尾都会被重写。判据挂在它上面，就比较
+    // 「最后调用 begin 的实例」而不是「起这次补扫的 promise」，补扫跑的中途又有人
+    // begin 就会判错，守卫清不掉，孤儿会话补扫从此静默失效。
     if (!sweepInFlight) {
-      sweepInFlight = this.sweepStale(names).catch(() => { /* 下一次 begin() 补扫 */ })
-      sweepInFlight.finally(() => { if (sweepInFlight === this.sweep) sweepInFlight = null })
+      const p = this.sweepStale(names).catch(() => { /* 下一次 begin() 补扫 */ })
+      sweepInFlight = p
+      p.finally(() => { if (sweepInFlight === p) sweepInFlight = null })
     }
     this.sweep = sweepInFlight
   }

@@ -334,12 +334,16 @@ export function selectModel(catalog, request) {
   return { ...model, effort, level: model.levels[effort] }
 }
 
+/** 上游 OpenAI 兼容接口的基址。供应商声明、模型条目、loader 的 baseURL 都用它，
+ *  免得同一串地址在几个文件里各写一遍。 */
+export const API_BASE = 'https://www.doubao.com/v1'
+
 /** 供应商声明。models 故意不写，交给 config 钩子补齐占位模型。 */
 export function buildProvider(providerId = 'doubao') {
   return {
     name: '豆包工作',
     npm: '@ai-sdk/openai-compatible',
-    api: 'https://www.doubao.com/v1',
+    api: API_BASE,
   }
 }
 
@@ -365,7 +369,7 @@ export function magpieModels(catalog, providerId = 'doubao') {
       providerID: providerId,
       // 名字只放模型本名，倍率交给 magpie 用 rate 字段渲染成徽章
       name: model.name,
-      api: { id, url: 'https://www.doubao.com/v1', npm: '@ai-sdk/openai-compatible' },
+      api: { id, url: API_BASE, npm: '@ai-sdk/openai-compatible' },
       status: 'active',
       headers: {},
       options: {},

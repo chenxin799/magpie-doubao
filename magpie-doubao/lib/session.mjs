@@ -52,6 +52,16 @@ export function userAgentFor(path, body) {
 // 所以这里宁可等久一点，也不要在冷却期内反复试探。
 const CHALLENGE_COOLDOWN = 5 * 60_000
 
+/**
+ * session.ready() 之间隔多久才重读一次保管库。
+ *
+ * 重新登录（或换号）写的是保管库，已有的会话对象要重新 initialize() 一次才能
+ * 用上新 Cookie。太长会让新 Cookie 迟迟不生效（原来是 60 秒），太短则每次请求都
+ * 多打两路只读的身份接口。15 秒：重新登录后最多等这么久，正常连续请求时也不会
+ * 每一条都去问上游。
+ */
+export const READY_TTL_MS = 15_000
+
 /** 异步任务用的排队域。exclusive() 不写第二个参数就是普通对话所在的那个域。 */
 export const TASK_LANE = 'task'
 const DEFAULT_LANE = 'default'
@@ -252,7 +262,7 @@ export class DesktopSession {
 
   async ready(signal) {
     signal?.throwIfAborted()
-    if (Date.now() - this.readyAt < 60_000) return
+    if (Date.now() - this.readyAt < READY_TTL_MS) return
     this.pending ??= this.initialize().finally(() => { this.pending = undefined })
     await this.pending
     signal?.throwIfAborted()
