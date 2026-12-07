@@ -14,7 +14,7 @@
  *   DELETE /v1/tasks/:id
  *   GET    /v1/tasks/:id/stream   任务事件 SSE（见 task-stream.mjs）
  */
-import { Readable } from 'node:stream'
+import { Readable, pipeline } from 'node:stream'
 import { streamTask } from './task-stream.mjs'
 
 const MAX_BODY_BYTES = Math.max(1, Math.min(20 * 1024 * 1024, Number(process.env.DOUBAO_GATEWAY_MAX_BODY_BYTES || 2 * 1024 * 1024)))
@@ -106,7 +106,11 @@ export function createGateway({ store, load, account, models }) {
         res.writeHead(upstream.status, headers)
         if (upstream.body) {
           // Stream the upstream body through (SSE or JSON alike).
-          Readable.fromWeb(upstream.body).pipe(res)
+          // pipeline（而不是 .pipe）负责错误处理：上游流中途报错时，.pipe 不会
+          // 销毁目标也不接住错误，进程会被这个未处理的 'error' 事件直接带走，
+          // 同一个账号上正在跑的 6 小时任务跟着丢。pipeline 的回调吃掉错误即可，
+          // 客户端拿到的是一段不完整的响应——那是事实，任务本身不受影响。
+          pipeline(Readable.fromWeb(upstream.body), res, () => {})
         } else {
           res.end()
         }

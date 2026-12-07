@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.3 - 2026-12-07
+
+**安全（破坏性变更）**
+
+- 附件不再接受本地路径和 `file://`：图片与文件只接受 `data:` URL、纯 base64 和公网 `http(s):` 地址。
+- 下载回来的图片必须嗅探为 png / jpeg / webp / gif，类型不符即拒绝，不再只信响应头声明的类型。
+- 私网、回环、链路本地地址和 `localhost` 一律拒绝；`/fetch_file` 的下载地址同样走这条公网守卫。
+
+**元数据**
+
+- `description` / `magpie.summary.en` / `magpie.summary.zh` 与 registry 条目不再声称随包附带本地网关，改为说明网关在仓库里、`magpie plugin add magpie-doubao` 不会安装它。
+- summary 补上「非官方，风险自负」，以及登录（桌面版 cookie 库 + Local Storage / 临时 profile 经 CDP）、存储（插件自己的加密保管库）、主机（只与 doubao.com 及豆包返回的上传主机通信）三句说明。
+
+**修复**
+
+- `gateway/routes.mjs` 的流式转发改用 `pipeline`，上游流中途报错不再以未处理的 `error` 事件打崩网关进程。
+- README 去掉过时的「> 5MB 分片上传未验证」说法与失效的 `../AUDIT.md` 引用。
+
 ## 0.2.2 - 2026-12-06
 
 - **元数据全部改英文**：`description` 用英文一句话说明「agent 通过 magpie 调用豆包工作的云」；`magpie.name` 与 registry 的 `name` 改为 `Doubao Work (Task)`；`magpie.summary.en` 与 registry `summary.en` 以此为唯一口径，`zh` 保留中文。README 保持全英文。功能代码未改动。
@@ -36,9 +54,9 @@
   - 模型菜单：`brief_list` 与 `/chat` SSR 由串行改并行，缓存由 60 秒延长到 300 秒（`lib/session.mjs`）。
   - 会话创建：旧会话补扫（`findOwned` 翻历史列表，线上约 6 秒）改后台跑，不再阻塞发请求；同进程单飞去重，`findOwned` 翻页上限由 100 页收紧到 10 页（`lib/lease.mjs`）。
   - 大文件分片上传：由串行改 3 路并行，`finish` 的 `part:crc` 顺序与串行时一致（`lib/image.mjs`）。
-  - 新增 `test/perf.test.mjs`（4 个回归测试，假 fetcher 验证并行度与顺序）；`test/office-task.test.mjs` 补扫断言改为等后台补扫跑完。测试 288 → **292，全部通过**。线上实测（见 `../AUDIT.md` §12.3）：对话 12.7 秒 → 约 9 秒、任务 23.6 秒 → 19.8 秒、6MB 上传 157 秒 → 48.9 秒（上传段 125.8 秒 → 17.7 秒）。
+  - 新增 `test/perf.test.mjs`（4 个回归测试，假 fetcher 验证并行度与顺序）；`test/office-task.test.mjs` 补扫断言改为等后台补扫跑完。测试 288 → **292，全部通过**。线上实测：对话 12.7 秒 → 约 9 秒、任务 23.6 秒 → 19.8 秒、6MB 上传 157 秒 → 48.9 秒（上传段 125.8 秒 → 17.7 秒）。
 
-- **任务沙箱开关与任务输入透传**：新增 `doubao_enable_sandbox`（顶层或 `extra_body`，默认 `false`）与 `doubao_task_input`（对象或 JSON 字符串，默认 `{"project_context":{}}`），解决此前 `client_option.enable_sandbox` 写死 `false`、无法开云端沙箱的问题；`sandbox_id` 仍由服务端分配，无法凭空编造，「只开开关不带沙箱 id」是否被接受需线上验证（见 `../AUDIT.md`）。测试 287 → 288，全部通过。
+- **任务沙箱开关与任务输入透传**：新增 `doubao_enable_sandbox`（顶层或 `extra_body`，默认 `false`）与 `doubao_task_input`（对象或 JSON 字符串，默认 `{"project_context":{}}`），解决此前 `client_option.enable_sandbox` 写死 `false`、无法开云端沙箱的问题；`sandbox_id` 仍由服务端分配，无法凭空编造，「只开开关不带沙箱 id」是否被接受需线上验证。测试 287 → 288，全部通过。
 
 ## 0.1.0 - 2026-12-04
 

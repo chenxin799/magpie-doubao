@@ -8,7 +8,7 @@
  *   POST /v1/chat/completions   (stream and non-stream)
  *
  * The plugin reads the logged-in Doubao account from its own vault
- * (~/.config/magpie-doubao-work-auth/vault, or $DOUBAO_WORK_VAULT).
+ * (~/.config/magpie-doubao/vault, or $DOUBAO_WORK_VAULT).
  * No credentials are stored in this folder and none are logged.
  *
  *   node server.mjs            # listens on 127.0.0.1:8080

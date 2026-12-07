@@ -3,19 +3,38 @@ name: publish
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  # Every push and pull request runs both suites. Publishing is gated separately
+  # below, so a failing test here never leaves a half-published version.
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test plugin
+        run: node --test "$GITHUB_WORKSPACE/magpie-doubao/test/"*.test.mjs
+      - name: Test gateway
+        run: node --test "$GITHUB_WORKSPACE/gateway/test/"*.test.mjs
+
   publish:
     name: publish to npm
+    # Pull requests run the test job only; a PR must never publish.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -92,6 +111,9 @@ jobs:
           node -e "const f='package.json',p=require('./'+f);p.name='@${{ github.repository_owner }}/'+p.name;p.publishConfig={registry:'https://npm.pkg.github.com'};require('fs').writeFileSync(f,JSON.stringify(p,null,2))"
       - name: Publish to GitHub Packages
         if: steps.gate.outputs.publish == 'true'
+        permissions:
+          contents: read
+          packages: write
         working-directory: magpie-doubao/ghp-mirror/package
         run: |
           echo "@${GITHUB_REPOSITORY_OWNER}:registry=https://npm.pkg.github.com" > .npmrc

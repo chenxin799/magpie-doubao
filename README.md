@@ -141,7 +141,7 @@ Endpoints, event shapes and every environment variable are in [gateway/README.md
 
 - **Where it runs** — tasks execute in **Doubao's managed cloud sandbox**: it cannot see your machine's files and does not drive a "cloud computer". To analyse material, send it as an attachment.
 - **One-shot conversations** — an office task opens a new conversation each time and does not reuse context; it cannot be combined with OpenAI `tools` or a non-`text` `response_format` (`400 incompatible_task_mode`).
-- **Not verified against the real service** — the >5MB three-stage upload has only simulated unit coverage; the field name for a `10082` free-text answer was never captured, so free-text answers are refused rather than guessed.
+- **Not verified against the real service** — the >5MB three-stage upload is verified against the real service (a 6MB file uploaded successfully, see `DELIVERY.md`); the field name for a `10082` free-text answer was never captured, so free-text answers are refused rather than guessed.
 - **Platform** — the plugin itself is cross-platform; browser sign-in and reading the client vault depend on Windows/macOS browser and client paths, so Linux keeps only "paste cookies".
 
 ## 📊 Quality

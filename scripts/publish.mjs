@@ -15,17 +15,37 @@
 //   - the changelog's newest heading must name this version
 //   - every relative link in the README must be inside `files`, or the tarball
 //     ships a link to a file it does not contain
+//   - every relative link in README / CHANGELOG / DELIVERY.md must point at a
+//     file that exists in this repository (six dead `../AUDIT.md` links shipped
+//     this way)
+//
+// Once npm says the version is new, both test suites must pass before the
+// decision is allowed out:
+//   - magpie-doubao/test/*.test.mjs and gateway/test/*.test.mjs, each run with
+//     `node --test` through spawnSync; a failure prints the suite name and the
+//     tail of its output and exits non-zero
+//   - the tests run only when the version is new. When it is already on npm the
+//     gate stays a pure registry lookup, so re-pushing main costs nothing.
 //
 // Exit codes:
 //   0 — decision made; publish=true/false written to $GITHUB_OUTPUT (if set)
 //   1 — could not query the registry, or a guard failed. Never treat "unknown"
 //       as "not published": that turns a network blip into a duplicate publish,
 //       and a broken bump into a published broken version.
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const pkgUrl = new URL("../magpie-doubao/package.json", import.meta.url);
 const changelogUrl = new URL("../magpie-doubao/CHANGELOG.md", import.meta.url);
 const readmeUrl = new URL("../magpie-doubao/README.md", import.meta.url);
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const docsToCheck = [
+  "magpie-doubao/README.md",
+  "magpie-doubao/CHANGELOG.md",
+  "DELIVERY.md",
+];
 
 const pkg = JSON.parse(readFileSync(pkgUrl, "utf8"));
 const { name, version } = pkg;
@@ -64,6 +84,28 @@ if (existsSync(readmeUrl)) {
   }
 } else {
   problems.push("README.md: is missing");
+}
+
+// ------------------------------------------------------------ doc links
+// Every relative link in the shipped docs must resolve to a real file. Six
+// `../AUDIT.md` links shipped because nothing checked this.
+const LINK = /\]\(([^)]+)\)/g;
+const isRelative = (href) => !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href);
+const cleanHref = (href) => href.split("#")[0].split("?")[0];
+for (const rel of docsToCheck) {
+  const abs = resolve(repoRoot, rel);
+  if (!existsSync(abs)) continue; // a doc that isn't there has nothing to link
+  const text = readFileSync(abs, "utf8");
+  for (const match of text.matchAll(LINK)) {
+    const href = match[1].trim();
+    if (!isRelative(href)) continue;
+    const target = cleanHref(href);
+    if (!target) continue; // pure "#anchor" after stripping is already filtered
+    const resolved = resolve(dirname(abs), decodeURI(target));
+    if (!existsSync(resolved)) {
+      problems.push(`${rel}: links to ${href}, which does not exist`);
+    }
+  }
 }
 
 // --------------------------------------------------------------- changelog
@@ -109,6 +151,32 @@ if (res.status !== 200 && res.status !== 404) {
 const exists = res.status === 200;
 const publish = !exists;
 console.log(`${name}@${version} is ${exists ? "already on npm — nothing to publish" : "new — will publish"}.`);
+
+// ---------------------------------------------------------------- tests
+// Only when a release is actually going out: an already-published version
+// stays a pure registry lookup, so an ordinary re-push of main is cheap.
+// Any failure exits before $GITHUB_OUTPUT is touched, so a failed run can
+// never leave publish=true behind for the next step to act on.
+if (publish) {
+  const suites = [
+    ["plugin", resolve(repoRoot, "magpie-doubao/test")],
+    ["gateway", resolve(repoRoot, "gateway/test")],
+  ];
+  for (const [label, dir] of suites) {
+    if (!existsSync(dir)) fail(`test suite missing: ${label} (${dir})`);
+    const files = readdirSync(dir).filter((f) => f.endsWith(".test.mjs")).map((f) => resolve(dir, f));
+    if (!files.length) fail(`test suite ${label} has no *.test.mjs files in ${dir}`);
+    console.log(`running ${label} suite (${files.length} files)…`);
+    const run = spawnSync(process.execPath, ["--test", ...files], { encoding: "utf8", cwd: repoRoot });
+    if (run.status !== 0) {
+      const tail = `${run.stdout ?? ""}\n${run.stderr ?? ""}`.trim().split("\n").slice(-25).join("\n");
+      console.error(`test suite ${label} FAILED (exit ${run.status ?? run.signal}):`);
+      console.error(tail);
+      fail(`${label} tests failed — refusing to publish ${name}@${version}.`);
+    }
+    console.log(`${label} suite passed.`);
+  }
+}
 
 if (process.env.GITHUB_OUTPUT) {
   appendFileSync(process.env.GITHUB_OUTPUT, `publish=${publish}\n`);

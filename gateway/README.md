@@ -8,7 +8,7 @@ without Magpie installed.
 ## Run
 
 ```sh
-# 1. Log in once (creates the plugin vault under ~/.config/magpie-doubao-work-auth/)
+# 1. Log in once (creates the plugin vault under ~/.config/magpie-doubao/)
 magpie plugin add /path/to/magpie-doubao
 magpie plugin login doubao
 

@@ -31,7 +31,7 @@ An agent sends one OpenAI request; Doubao Work runs it in its own cloud sandbox 
 
 - **对话与工具调用**：OpenAI `/v1/chat/completions` 与 Codex `/v1/responses`，支持流式、推理档位与 `tool_calls`。
 - **图片与文件附件**：
-  - 图片（png / jpeg / webp / gif，≤ 20MB）：通过 `image_url`（`data:` / `http(s):` / 本地路径）上传。
+  - 图片（png / jpeg / webp / gif，≤ 20MB）：通过 `image_url` 上传，只接受 `data:` URL、纯 base64 字符串和公网 `http(s):` 地址；本地路径、`file://` 与内网地址会被拒绝。
   - 非图片文件（PDF / Word / TXT / ZIP 等，≤ 200MB，> 5MB 自动走三阶段分片上传）：Chat Completions 支持 `type: "file"` / `type: "file_url"`，Responses 支持 `input_file`。
 - **云端沙箱工作任务（`doubao_office_task: true`）**：
   - 底层 Agent 在请求顶层或 `extra_body` 传入 `doubao_office_task: true`，由豆包云端沙箱执行命令、读取上传附件、读写文件并生成图片。
@@ -44,9 +44,9 @@ An agent sends one OpenAI request; Doubao Work runs it in its own cloud sandbox 
 
 ## 边界说明
 
-- **执行位置**：任务跑在豆包云端托管沙箱内，看不到本机文件，也不驱动「云电脑」设备；需要分析资料请随消息或文件附件传入。`client_option.enable_sandbox` 默认 `false`，可用 `doubao_enable_sandbox: true` 打开（线上是否接受「只开开关不带沙箱 id」待验证，见审计 `../AUDIT.md`）。
+- **执行位置**：任务跑在豆包云端托管沙箱内，看不到本机文件，也不驱动「云电脑」设备；需要分析资料请随消息或文件附件传入。`client_option.enable_sandbox` 默认 `false`，可用 `doubao_enable_sandbox: true` 打开（线上是否接受「只开开关不带沙箱 id」待验证）。
 - **一次性会话**：工作任务每次都会新建会话，不复用上下文；禁止与 OpenAI `tools` 或非 `text` 的 `response_format` 同用（返回 `400 incompatible_task_mode`）。
-- **未覆盖真网的场景**：> 5MB 三阶段分片上传仅完成模拟单测覆盖；`10082` 澄清自由文本答案字段名尚未捕获，暂不支持自由文本作答。
+- **未覆盖真网的场景**：`10082` 澄清自由文本答案字段名尚未捕获，暂不支持自由文本作答；> 5MB 三阶段分片上传已在真机验证（6MB 文件上传成功，见 `../DELIVERY.md`）。
 
 ## 测试与目录
 
