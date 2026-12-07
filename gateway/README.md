@@ -22,13 +22,32 @@ node server.mjs
 
 ## Endpoints
 
-- `GET /health` — `{ ok: true, account, uid }`
+- `GET /health` — `{ ok: true, account, uid, queue_depth, running, running_ids, results, log_bytes }`
 - `GET /v1/models` — OpenAI model list (`doubao-<id>`, with name / rate / context)
 - `POST /v1/chat/completions` — OpenAI chat completions, stream and non-stream
 - `POST /v1/tasks` — submit an asynchronous office task; returns `202` and `{ id, status }`
+- `GET /v1/tasks?status=&limit=&cursor=` — task list, newest first (see below)
 - `GET /v1/tasks/:id` — query status/result
 - `DELETE /v1/tasks/:id` — cancel if queued, or best-effort abort the local request if running
 - `GET /v1/tasks/:id/stream` — server-sent events for one task; closes on terminal state
+
+### Task list
+
+`GET /v1/tasks` returns `{ object: 'list', data, next_cursor, limit }`. Each item has
+`id`, `status`, `created_at`, `updated_at`, `model` and a scrubbed `summary`
+(the last user message, first 200 chars); it never carries the full request body.
+`limit` defaults to 20 and is capped at 100. `status` filters by task status.
+`cursor` is the `id` of the last item on the previous page; `next_cursor` is
+`null` when there is no next page. An unknown cursor answers `400`
+`invalid_cursor` rather than silently restarting from the beginning.
+
+### Errors
+
+A failed request passes the upstream status and error body through: a plugin
+`400 incompatible_task_mode` reaches the caller as `400` with
+`error.code = 'incompatible_task_mode'`, not as a generic `502 gateway request
+failed`. `POST /v1/tasks` validates `model` and `messages` up front and answers
+`400` with `error.field` naming the missing one.
 
 A task request uses the regular chat body (`model`, `messages`, optional
 `doubao_enable_sandbox` / `doubao_task_input`). Task mode is enabled by the
@@ -108,10 +127,14 @@ If the log cannot be written, the task itself still completes and its record is
 still persisted; only replay and `GET` recovery lose progress for that run.
 
 The optional MCP stdio server exposes `doubao_submit_task`, `doubao_get_task`,
-and `doubao_cancel_task`. Run it beside the HTTP gateway with
-`node mcp-stdio.mjs`; `DOUBAO_GATEWAY_URL` selects a non-default gateway URL.
-It communicates with the running gateway rather than loading another plugin
-session, so it shares the gateway's account/session serialization.
+`doubao_cancel_task`, `doubao_list_tasks`, and `doubao_wait_task`. Run it beside
+the HTTP gateway with `node mcp-stdio.mjs`; `DOUBAO_GATEWAY_URL` selects a
+non-default gateway URL. `doubao_wait_task` polls until the task reaches a
+terminal state or `timeout_ms` (default 60 s, max 10 min) expires. Gateway
+errors are passed through to the tool result instead of a fixed string, and
+`ping` / `resources/list` are answered. It communicates with the running
+gateway rather than loading another plugin session, so it shares the gateway's
+account/session serialization.
 
 ## Examples
 

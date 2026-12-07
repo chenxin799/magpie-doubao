@@ -55,6 +55,24 @@ async function readBody(req) {
 
 function taskRequest(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw Object.assign(new Error('task body must be an object'), { status: 400 })
+  // 必填项在门口就校验：缺失 / 形状不对就回 400 并写清缺的是哪个字段，
+  // 不把任务排进队列后才在上游失败。
+  if (typeof body.model !== 'string' || !body.model.trim()) {
+    throw Object.assign(new Error('task request missing field: model'), { status: 400, code: 'invalid_request', field: 'model' })
+  }
+  if (!Array.isArray(body.messages) || !body.messages.length) {
+    throw Object.assign(new Error('task request missing field: messages'), { status: 400, code: 'invalid_request', field: 'messages' })
+  }
+  // 任务模式与 OpenAI tools / 非 text 的 response_format 互斥。插件在任务真正
+  // 开跑时才拒绝，那时网关早已回了 202，调用方只能在任务记录里看到错误码——
+  // 这里按插件的同一条规则提前拒，回同样的 400 与 code。
+  const format = body.response_format
+  if ((Array.isArray(body.tools) && body.tools.length) || (format && format.type && format.type !== 'text')) {
+    throw Object.assign(
+      new Error('豆包工作任务模式不能和 OpenAI tools 或 response_format 同时使用。'),
+      { status: 400, code: 'incompatible_task_mode' },
+    )
+  }
   const request = { ...body, stream: false }
   request.doubao_office_task = true
   return request
@@ -69,10 +87,19 @@ export function createGateway({ store, load, account, models }) {
     try {
       const url = new URL(req.url, `http://${req.headers.host}`)
       if (req.method === 'GET' && url.pathname === '/health') {
-        return sendJson(res, 200, { ok: true, account: account.name, uid: account.uid })
+        // 队列深度 / 在跑的任务 / 日志占用：agent 排队时能看出是网关忙还是上游慢。
+        const overview = typeof store.overview === 'function' ? await store.overview() : {}
+        return sendJson(res, 200, { ok: true, account: account.name, uid: account.uid, ...overview })
       }
       if (req.method === 'GET' && url.pathname === '/v1/models') {
         return sendJson(res, 200, await models())
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/tasks') {
+        // 列表只回摘要，不回完整请求体；cursor 用任务 id，越界一律 400。
+        const status = url.searchParams.get('status') || undefined
+        const limit = url.searchParams.get('limit') ?? undefined
+        const cursor = url.searchParams.get('cursor') || undefined
+        return sendJson(res, 200, await store.list({ status, limit, cursor }))
       }
       if (req.method === 'POST' && url.pathname === '/v1/tasks') {
         const task = await store.submit(taskRequest(await readBody(req)))
@@ -118,9 +145,13 @@ export function createGateway({ store, load, account, models }) {
       }
       return sendJson(res, 404, { error: { message: 'not found', type: 'not_found' } })
     } catch (error) {
-      const status = error?.status === 400 || error?.status === 413 ? error.status : 502
-      console.error('[gateway] request failed')
-      if (!res.headersSent) sendJson(res, status, { error: { message: status === 413 ? 'request body too large' : status === 400 ? 'invalid request' : 'gateway request failed', type: status === 413 ? 'body_too_large' : status === 400 ? 'invalid_request' : 'gateway_error' } })
+      // 透传上游的状态码与错误体：插件的 400 incompatible_task_mode 这类
+      // 明确结论不能被压成 502 gateway request failed，否则调用方只能猜。
+      const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : 502
+      const code = error?.code || (status === 413 ? 'body_too_large' : status === 400 ? 'invalid_request' : 'gateway_error')
+      const message = error?.message || 'gateway request failed'
+      console.error(`[gateway] request failed: ${message}`)
+      if (!res.headersSent) sendJson(res, status, { error: { message, type: error?.type || code, code, ...(error?.field && { field: error.field }) } })
       else res.end()
     }
   }
