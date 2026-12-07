@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createEventLog } from './events.mjs'
 
 const MAX_RESULT_CHARS = 2_000_000
+const DEFAULT_LIST_LIMIT = 20
+const MAX_LIST_LIMIT = 100
 
 /** 终态：到达这些状态之后 SSE 连接就可以关了，任务也不会再动。 */
 export const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'interrupted', 'clarification_required'])
@@ -23,6 +25,26 @@ function retentionMs() {
 function eventLogBytes() {
   const bytes = Number(process.env.DOUBAO_GATEWAY_EVENT_LOG_BYTES || 1024 * 1024)
   return Number.isFinite(bytes) && bytes > 0 ? Math.min(bytes, 256 * 1024 * 1024) : 1024 * 1024
+}
+
+/** 事件日志目录的占用字节数（含轮转出去的那一代）；目录不在时算 0。 */
+async function logBytes(dir) {
+  let total = 0
+  for (const name of await readdir(dir).catch(() => [])) {
+    total += await stat(join(dir, name)).then((info) => info.size).catch(() => 0)
+  }
+  return total
+}
+
+/** 列表里的一条任务只回摘要：最后一条用户消息的首段文字，脱敏后截断。 */
+function summaryOf(body) {
+  const messages = Array.isArray(body?.messages) ? body.messages : []
+  const last = [...messages].reverse().find((message) => message?.role === 'user') ?? messages.at(-1)
+  const content = last?.content
+  const text = typeof content === 'string'
+    ? content
+    : Array.isArray(content) ? content.map((part) => (typeof part === 'string' ? part : part?.text ?? '')).join(' ') : ''
+  return scrub(String(text)).replace(/\s+/g, ' ').trim().slice(0, 200)
 }
 
 function scrub(value, key = '') {
@@ -155,6 +177,10 @@ export class TaskStore {
     const id = randomUUID()
     const now = new Date().toISOString()
     const task = { id, status: 'queued', created_at: now, updated_at: now, progress: [], artifacts: [] }
+    // 模型与摘要是列表要用的元数据，落进任务记录：丢了 id 的调用方还能按它找回任务。
+    if (typeof body?.model === 'string' && body.model) task.model = body.model
+    const summary = summaryOf(body)
+    if (summary) task.summary = summary
     this.tasks.set(id, task)
     this.inputs.set(id, body)
     await this.persist(task)
@@ -165,8 +191,58 @@ export class TaskStore {
   }
 
   view(task) {
-    const { id, status, created_at, updated_at, started_at, completed_at, result, error, cancellation, progress, artifacts, clarification } = task
-    return { id, status, created_at, updated_at, ...(started_at && { started_at }), ...(completed_at && { completed_at }), ...(result !== undefined && { result }), ...(error && { error }), ...(cancellation && { cancellation }), ...(progress?.length && { progress }), ...(artifacts?.length && { artifacts }), ...(clarification && { clarification }) }
+    const { id, status, created_at, updated_at, started_at, completed_at, model, summary, result, error, cancellation, progress, artifacts, clarification } = task
+    return { id, status, created_at, updated_at, ...(model && { model }), ...(summary && { summary }), ...(started_at && { started_at }), ...(completed_at && { completed_at }), ...(result !== undefined && { result }), ...(error && { error }), ...(cancellation && { cancellation }), ...(progress?.length && { progress }), ...(artifacts?.length && { artifacts }), ...(clarification && { clarification }) }
+  }
+
+  /**
+   * 任务列表：按 createdAt 倒序（同一毫秒按 id 定序，翻页才稳定）。
+   *
+   * cursor 是上一页最后一条的 id；它必须是一条真实存在、且符合 status 过滤的
+   * 任务，否则分不清「从头开始」和「游标写错了」，一律回 400 让调用方重来。
+   * 返回的 next_cursor 为 null 表示没有下一页。
+   */
+  async list({ status, limit = DEFAULT_LIST_LIMIT, cursor } = {}) {
+    await this.ready
+    await this.prune()
+    let items = [...this.tasks.values()]
+    if (status) items = items.filter((task) => task.status === status)
+    items.sort((a, b) => {
+      const byTime = Date.parse(b.created_at ?? 0) - Date.parse(a.created_at ?? 0)
+      return byTime || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+    })
+    let start = 0
+    if (cursor) {
+      const at = items.findIndex((task) => task.id === cursor)
+      if (at < 0) throw Object.assign(new Error(`任务列表游标无效：${cursor}`), { status: 400, code: 'invalid_cursor', field: 'cursor' })
+      start = at + 1
+    }
+    const size = Math.max(1, Math.min(MAX_LIST_LIMIT, Number(limit) || DEFAULT_LIST_LIMIT))
+    const page = items.slice(start, start + size).map((task) => ({
+      id: task.id,
+      status: task.status,
+      created_at: task.created_at,
+      updated_at: task.updated_at,
+      ...(task.model && { model: task.model }),
+      ...(task.summary && { summary: task.summary }),
+      ...(task.completed_at && { completed_at: task.completed_at }),
+      ...(task.error && { error: task.error }),
+    }))
+    const more = start + page.length < items.length
+    return { object: 'list', data: page, next_cursor: more ? page.at(-1).id : null, limit: size }
+  }
+
+  /** /health 用的运行态：排队数、在跑的任务、事件日志占用。不含任何凭据。 */
+  async overview() {
+    await this.ready
+    const scanning = [...this.tasks.values()].filter((task) => task.status === 'running').map((task) => task.id)
+    return {
+      queue_depth: this.queue.length,
+      running: scanning.length,
+      running_ids: scanning,
+      results: [...this.tasks.values()].filter((task) => isTerminal(task.status)).length,
+      log_bytes: await logBytes(this.events.dir),
+    }
   }
 
   /**
