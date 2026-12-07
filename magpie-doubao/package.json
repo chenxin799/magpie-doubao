@@ -37,6 +37,11 @@
     "cloud-sandbox"
   ],
   "license": "MIT",
+  "scripts": {
+    "test": "node --test \"test/\"*.test.mjs \"../gateway/test/\"*.test.mjs",
+    "test:plugin": "node --test \"test/\"*.test.mjs",
+    "test:gateway": "node --test \"../gateway/test/\"*.test.mjs"
+  },
   "engines": {
     "node": ">=20"
   },

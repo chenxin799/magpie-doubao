@@ -14,18 +14,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Every push and pull request runs both suites. Publishing is gated separately
-  # below, so a failing test here never leaves a half-published version.
+  # Every push and pull request runs both suites, on every Node this package
+  # supports (engines: >=20). This job depends on nothing, so a plain push to
+  # main is actually tested — it used to hang off the publish gate and never run.
+  # The publish job below `needs` it, so a red test blocks a release too.
   test:
-    name: test
+    name: test (node ${{ matrix.node }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22, 24]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
       - name: Test plugin
         run: node --test "$GITHUB_WORKSPACE/magpie-doubao/test/"*.test.mjs
       - name: Test gateway
@@ -33,21 +39,25 @@ jobs:
 
   publish:
     name: publish to npm
-    # Pull requests run the test job only; a PR must never publish.
+    # A PR never publishes; and a release is only attempted after the matrix
+    # above is green on all three Node versions.
     if: github.event_name != 'pull_request'
+    needs: test
     runs-on: ubuntu-latest
-    # npm publish uses NPM_TOKEN; the GitHub Packages mirror uses GITHUB_TOKEN,
-    # which needs packages: write. Permissions are job-level only — Actions has
-    # no step-level `permissions`, and putting one on a step makes the whole
-    # workflow invalid.
+    # npm publish uses NPM_TOKEN; that one secret is all this job needs. The
+    # GitHub Packages mirror (which needs packages: write) lives in its own job
+    # below, so the code that publishes to npm never holds packages: write.
     permissions:
       contents: read
-      packages: write
+    # Let the mirror job know whether a release actually went out, since by the
+    # time it runs npm already has the version and the gate would say "skip".
+    outputs:
+      publish: ${{ steps.gate.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # --- npmjs.com (the real, installable package; unscoped name) ---
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           registry-url: "https://registry.npmjs.org"
@@ -59,21 +69,11 @@ jobs:
       # The gate also checks what a bump silently gets wrong, before any
       # network call: metadata present and English (not the half-translated
       # description 0.2.0 shipped), the changelog heading naming this version,
-      # and every README link inside `files`.
+      # every README link inside `files`, the docs the READMEs reference, and
+      # both test suites.
       - name: Decide whether to publish
         id: gate
         run: node scripts/publish.mjs
-
-      # The package has no runtime dependencies (zero-dependency, Node built-ins
-      # only), so unlike squeeze there is nothing to npm-install before testing.
-      # Both suites run: the plugin's (the published artifact) and the gateway's
-      # (a separate app in the same repo). Either one failing blocks the publish.
-      - name: Test plugin
-        if: steps.gate.outputs.publish == 'true'
-        run: node --test "$GITHUB_WORKSPACE/magpie-doubao/test/"*.test.mjs
-      - name: Test gateway
-        if: steps.gate.outputs.publish == 'true'
-        run: node --test "$GITHUB_WORKSPACE/gateway/test/"*.test.mjs
 
       # Fail here rather than publish a tarball whose `files` white-list misses
       # something the README links to. Cheap, and it is the mistake that shipped
@@ -103,11 +103,28 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
+  # The scoped GitHub Packages mirror is its own job so this is the only place
+  # packages: write exists. It runs only when the publish job just shipped a new
+  # version (taken from that job's output, not a fresh gate run — by now npm has
+  # the version, so a fresh gate would say "skip"), and a PR never reaches it.
+  github-packages:
+    name: publish to GitHub Packages
+    if: github.event_name != 'pull_request' && needs.publish.outputs.publish == 'true'
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
       # --- GitHub Packages (scoped mirror, so the repo's Packages tab is populated) ---
       # GitHub Packages only accepts scoped names, so we publish a copy repacked as
       # @<owner>/<name>. This is a mirror only; the real package stays unscoped on npm.
       - name: Repack as scoped mirror
-        if: steps.gate.outputs.publish == 'true'
         working-directory: magpie-doubao
         run: |
           mkdir ghp-mirror
@@ -116,8 +133,8 @@ jobs:
           tar xzf *.tgz
           cd package
           node -e "const f='package.json',p=require('./'+f);p.name='@${{ github.repository_owner }}/'+p.name;p.publishConfig={registry:'https://npm.pkg.github.com'};require('fs').writeFileSync(f,JSON.stringify(p,null,2))"
+
       - name: Publish to GitHub Packages
-        if: steps.gate.outputs.publish == 'true'
         working-directory: magpie-doubao/ghp-mirror/package
         run: |
           echo "@${GITHUB_REPOSITORY_OWNER}:registry=https://npm.pkg.github.com" > .npmrc
