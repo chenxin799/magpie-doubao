@@ -62,6 +62,22 @@ export function conversationKey(messages, selected) {
   }
 }
 
+/**
+ * 算「下一轮」的会话键。
+ *
+ * 本轮查复用用的是 conversationKey(本轮 conversation)——它拿掉最后一条（本轮的用户提问）
+ * 作前缀。会话复用要在**本轮结束后**就把下一次的键存好，这样下一轮一查就命中。
+ * 下一轮查的键 = 下一轮 conversation 去掉末尾提问 = [本轮 conversation + 本轮助手回复]。
+ * 但 conversationKey 自己还会再切掉末尾，所以这里补一个不参与哈希的占位消息垫在最后，
+ * 让那一步丢掉的是占位而不是助手回复本身。
+ *
+ * 直接 conversationKey([...conversation, {assistant}]) 会把助手回复一起丢掉，得到的是
+ * 本轮自己的键，永远对不上下轮——这正是命中率恒为 0 的根因。
+ */
+export function nextRoundKey(conversation, selected, assistantText) {
+  return conversationKey([...conversation, { role: 'assistant', content: String(assistantText ?? '') }, { role: 'user', content: '' }], selected)
+}
+
 export class ConversationRegistry {
   constructor(session) {
     this.session = session
