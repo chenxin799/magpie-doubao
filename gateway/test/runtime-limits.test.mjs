@@ -149,9 +149,10 @@ test('AC1 路由层把队列满转成 429，正常提交仍是 202', async () =>
   await once(server, 'listening')
   const base = `http://127.0.0.1:${server.address().port}`
   try {
-    assert.equal((await fetch(`${base}/v1/tasks`, { method: 'POST', body: JSON.stringify({ n: 1 }) })).status, 202)
-    assert.equal((await fetch(`${base}/v1/tasks`, { method: 'POST', body: JSON.stringify({ n: 2 }) })).status, 202)
-    const full = await fetch(`${base}/v1/tasks`, { method: 'POST', body: JSON.stringify({ n: 3 }) })
+    const submit = (n) => fetch(`${base}/v1/tasks`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: 'm', messages: [{ role: 'user', content: `hi ${n}` }] }) })
+    assert.equal((await submit(1)).status, 202)
+    assert.equal((await submit(2)).status, 202)
+    const full = await submit(3)
     assert.equal(full.status, 429)
     assert.equal((await full.json()).error.type, 'queue_full')
     gate.resolve()
@@ -526,7 +527,7 @@ test('AC5 路由层透传 Idempotency-Key：重复提交同一个 id，不同 bo
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   const base = `http://127.0.0.1:${server.address().port}`
-  const body = JSON.stringify({ model: 'm', messages: [] })
+  const body = JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }] })
   try {
     const submit = (payload, key) => fetch(`${base}/v1/tasks`, { method: 'POST', headers: { 'content-type': 'application/json', ...(key ? { 'idempotency-key': key } : {}) }, body: payload })
     const one = await submit(body, 'route-key')
@@ -534,7 +535,7 @@ test('AC5 路由层透传 Idempotency-Key：重复提交同一个 id，不同 bo
     const two = await submit(body, 'route-key')
     assert.equal(two.status, 202)
     assert.equal((await two.json()).id, (await one.json()).id)
-    const conflict = await submit(JSON.stringify({ model: 'other', messages: [] }), 'route-key')
+    const conflict = await submit(JSON.stringify({ model: 'other', messages: [{ role: 'user', content: 'bye' }] }), 'route-key')
     assert.equal(conflict.status, 409)
     assert.equal((await conflict.json()).error.type, 'idempotency_conflict')
     gate.resolve()

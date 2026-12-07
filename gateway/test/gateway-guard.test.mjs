@@ -52,7 +52,7 @@ async function closeAll({ server, dir }) {
   await rm(dir, { recursive: true, force: true })
 }
 
-function post(url, headers, body = '{"model":"m","messages":[]}') {
+function post(url, headers, body = '{"model":"m","messages":[{"role":"user","content":"hi"}]}') {
   return fetch(url, { method: 'POST', headers, body })
 }
 
