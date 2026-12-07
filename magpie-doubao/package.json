@@ -1,6 +1,6 @@
 {
   "name": "magpie-doubao",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "Doubao Work's cloud sandbox as magpie models: OpenAI-compatible chat/responses, image and file uploads up to 200MB, and office tasks dispatched to Doubao's cloud sandbox for up to 6 hours, with 10082 clarification answer-back and 10020 artifact retrieval. A local gateway adding an async task API (submit, query, cancel, SSE progress, on-disk event log) is in the repository and is not installed by `magpie plugin add magpie-doubao`; run it from the GitHub repository when you need it. Unofficial, at your own risk. Sign-in: one method reads the Doubao Work desktop app's cookie store and Local Storage (decrypted on Windows with PowerShell DPAPI), another opens Chrome or Edge with a temporary profile and reads doubao.com cookies over CDP. Storage: cookies are kept in the plugin's own encrypted vault (`~/.config/magpie-doubao`). Hosts: it talks only to doubao.com and to the upload hosts Doubao returns.",
   "type": "module",
   "main": "./index.mjs",
