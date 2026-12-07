@@ -40,8 +40,9 @@ function gatedRun() {
   return { run, release }
 }
 
-const settle = async (store, ids) => {
-  for (let i = 0; i < 200; i++) {
+const settle = async (store, ids, ms = 10000) => {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
     const tasks = await Promise.all(ids.map((id) => store.get(id)))
     if (tasks.every((task) => ['succeeded', 'failed', 'cancelled', 'interrupted', 'clarification_required'].includes(task.status))) return
     await new Promise((resolve) => setTimeout(resolve, 5))

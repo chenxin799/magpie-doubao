@@ -312,9 +312,13 @@ test('AC3 轮询 GET 不再跑 prune，启动与定时器会跑', async () => {
     await store.get(expiredId)
     assert.equal(calls, 0, 'GET 不应触发 prune')
 
-    // 定时器会跑，并且不拖住进程退出（unref）。
+    // 定时器会跑，并且不拖住进程退出（unref）。按截止时间等它真的触发一次。
     assert.ok(store.pruneTimer, '应有定时器')
-    await new Promise((resolve) => setTimeout(resolve, 80))
+    const pruneUntil = Date.now() + 10000
+    while (Date.now() < pruneUntil) {
+      if (calls >= 1) break
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
     assert.ok(calls >= 1, `定时器应触发 prune，实测 ${calls}`)
     assert.equal(store.pruneTimer.hasRef?.(), false, '定时器必须 unref')
   } finally {

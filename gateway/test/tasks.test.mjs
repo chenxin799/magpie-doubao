@@ -7,14 +7,23 @@ import { TaskStore } from '../tasks.mjs'
 
 async function temp() { return mkdtemp(join(tmpdir(), 'doubao-task-test-')) }
 
+/** 按截止时间轮询同一条件：机器一忙固定 50×5ms 不够，后面的断言才是真正的检查。 */
+async function waitFor(predicate, ms = 10000) {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
+    if (await predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+}
+
  test('runs task and persists a scrubbed result', async () => {
   const dir = await temp()
   try {
     const store = new TaskStore({ dir, run: async () => ({ sessionid: 'secret', url: 'https://example.test/file?X-Tos-Signature=abc123', content: 'Bearer abc.def' }) })
     await store.ready
     const submitted = await store.submit({ model: 'test', messages: [{ role: 'user', content: 'go' }] })
-    for (let i = 0; i < 50 && (await store.get(submitted.id)).status === 'queued'; i++) await new Promise((resolve) => setTimeout(resolve, 5))
-    for (let i = 0; i < 50 && (await store.get(submitted.id)).status === 'running'; i++) await new Promise((resolve) => setTimeout(resolve, 5))
+    await waitFor(async () => (await store.get(submitted.id)).status !== 'queued')
+    await waitFor(async () => (await store.get(submitted.id)).status !== 'running')
     const task = await store.get(submitted.id)
     assert.equal(task.status, 'succeeded')
     assert.equal(task.result.sessionid, '[REDACTED]')
@@ -29,7 +38,7 @@ test('persists clarification-required status and queryable questions', async () 
     const store = new TaskStore({ dir, run: async () => { throw Object.assign(new Error('needs clarification'), { code: 'task_interaction_required', clarify_id: 'c1', questions: [{ question_id: 'q1', title: 'Which?' }] }) } })
     await store.ready
     const submitted = await store.submit({})
-    for (let i = 0; i < 50 && !(await store.get(submitted.id)).completed_at; i++) await new Promise((resolve) => setTimeout(resolve, 5))
+    await waitFor(async () => Boolean((await store.get(submitted.id)).completed_at))
     const task = await store.get(submitted.id)
     assert.equal(task.status, 'clarification_required')
     assert.equal(task.clarification.clarify_id, 'c1')
@@ -63,7 +72,7 @@ test('running cancellation requests abort without claiming upstream stopped', as
     const cancelled = await store.cancel(task.id)
     assert.ok(['running', 'interrupted'].includes(cancelled.status))
     assert.match(cancelled.cancellation, /unknown/)
-    for (let i = 0; i < 50 && (await store.get(task.id)).status === 'running'; i++) await new Promise((resolve) => setTimeout(resolve, 5))
+    await waitFor(async () => (await store.get(task.id)).status !== 'running')
     assert.equal((await store.get(task.id)).status, 'interrupted')
   } finally { await rm(dir, { recursive: true, force: true }) }
 })

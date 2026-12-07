@@ -66,8 +66,9 @@ test('普通 GET /v1/tasks/:id 没有被 SSE 路由吃掉', async () => {
   } finally {
     server.close()
     // 等这次运行真的收完尾再删目录：pump() 还在写事件，删了目录会和它抢。
-    // 判据是终态事件已落日志，而不是只看状态——状态先变、事件后写。
-    for (let i = 0; i < 200; i++) {
+    // 判据是终态事件已落日志，而不是只看状态——状态先变、事件后写。按截止时间轮询。
+    const until = Date.now() + 10000
+    while (Date.now() < until) {
       const events = await store.replay(task.id).catch(() => [])
       if (events.some((event) => event.type === 'terminal')) break
       await new Promise((resolve) => setTimeout(resolve, 5))

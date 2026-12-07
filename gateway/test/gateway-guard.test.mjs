@@ -56,17 +56,14 @@ function post(url, headers, body = '{"model":"m","messages":[{"role":"user","con
   return fetch(url, { method: 'POST', headers, body })
 }
 
-/** TaskStore 的 run 在队列里异步跑，等它真的被排到再断言。 */
-async function waitFor(predicate) {
-  for (let i = 0; i < 100; i++) {
+/** TaskStore 的 run 在队列里异步跑，等它真的被排到再断言（按截止时间轮询）。 */
+async function waitFor(predicate, ms = 10000) {
+  const until = Date.now() + ms
+  while (Date.now() < until) {
     if (predicate()) return
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
   assert.fail('等待条件超时')
-}
-
-async function settle() {
-  await new Promise((resolve) => setTimeout(resolve, 30))
 }
 
 async function errorBody(response) {
@@ -119,7 +116,8 @@ test('AC2 无 Origin 行为不变；loopback Origin 放行', async () => {
     const chat = await post(`${gw.base}/v1/chat/completions`, { origin: 'http://localhost:3000', 'content-type': 'application/json' })
     assert.equal(chat.status, 200)
     assert.equal(gw.fetchCalls.length, 1)
-    await waitFor(() => gw.runCalls.length === 4)
+    // 5 个任务都进了串行队列：等到至少 4 个跑起来（=== 4 是会被跳过的瞬时值）。
+    await waitFor(() => gw.runCalls.length >= 4)
   } finally {
     await closeAll(gw)
   }
