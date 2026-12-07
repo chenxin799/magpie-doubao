@@ -16,7 +16,7 @@
 curl -fsSL https://usemagpie.ai/install.sh | sh
 magpie --version
 
-# 2. 添加插件（本地目录版；或用 GitHub 版 github:miaocell/magpie-doubao-work-auth）
+# 2. 添加插件（本地目录版；或用 npm 版 npm:magpie-doubao）
 magpie plugin add ./magpie-doubao
 
 # 3. 登录（任选其一；Linux 只能用粘贴 Cookie）

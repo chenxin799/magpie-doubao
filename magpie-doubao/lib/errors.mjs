@@ -31,7 +31,7 @@ const CODE_MAP = {
  */
 const CODE_HINT = {
   captcha_required: '豆包要求人工验证：打开 https://www.doubao.com/chat/ 手动发一句话，过掉验证后再试。',
-  invalid_param: '豆包拒绝了请求参数（常见原因是单笔请求过大，插件已自动压缩）。若仍出现，把诊断目录 %LOCALAPPDATA%\\magpie-doubao-work-auth\\diagnostics\\ 下最新的 json 和 magpie 请求记录一起发到插件仓库。',
+  invalid_param: '豆包拒绝了请求参数（常见原因是单笔请求过大，插件已自动压缩）。若仍出现，把诊断目录 %LOCALAPPDATA%\\magpie-doubao\\diagnostics\\ 下最新的 json 和 magpie 请求记录一起发到插件仓库。',
   rate_limited: '豆包侧限流，稍等一会儿再试。',
 };
 
