@@ -80,6 +80,20 @@ magpie plugin add ./magpie-doubao
 
 Full steps in [INSTALL.md](INSTALL.md); every endpoint in [gateway/README.md](gateway/README.md).
 
+## 🔄 Upgrading from 0.2.4
+
+**How to upgrade** — update the plugin as usual (`magpie plugin add magpie-doubao`). Your vault and cookies carry over; 0.2.4 → 0.2.5 needs no re-login and no directory migration.
+
+**Conversation reuse (plugin)** — follow-up turns in the same conversation now reuse one Doubao session. Nothing to configure; it takes effect on its own. Two known limits: the plugin deletes the session it reused at the end of each turn, and reuse relies on upstream still holding the context briefly afterwards; an occasional upstream `replaced_stream` rollback drops the current turn, and the next turn opens a fresh session automatically.
+
+**When you need to configure something** — `provider.models` now reads a 300-second cache and no longer forces a refresh every time; set `DOUBAO_MODELS_REFRESH=1` or call `catalog({ refresh: true })` to force one. Stashed clarification (the 409 `ask_human` `clarify_id`) now expires after 30 minutes and answers 410 `clarify_expired` past that — callers that sit on a clarification for a long time should handle it.
+
+**Only if you run your own gateway** (from source) — pull the new code and restart. New optional knobs: `DOUBAO_GATEWAY_TOKEN` (once set, `/v1/*` needs a Bearer token; `/health` stays open), queue caps `DOUBAO_GATEWAY_QUEUE_DEPTH` / `DOUBAO_GATEWAY_QUEUE_BYTES`, slow-client disconnect threshold `DOUBAO_GATEWAY_STREAM_BUFFER_BYTES`, and prune interval `DOUBAO_GATEWAY_PRUNE_INTERVAL_MS`. Two new behaviours to watch: any non-loopback `Origin` gets 403, and POST bodies must be `application/json` (otherwise 415) — scripts posting with `text/plain` need updating.
+
+**MCP and error codes** — MCP tools grew from 3 to 5 (`doubao_list_tasks` and `doubao_wait_task` added); purely additive, nothing breaks. The gateway now passes through upstream's real status code and error body (older versions returned 502 for everything), so clients that keyed failure off 502 should judge by the actual status instead. Submissions missing `model` / `messages` get a straight 400 naming the field.
+
+**Nothing to do** — no session data migration, no vault format change, no gateway port or data-directory change. Old call patterns (no token, no `Origin` header, JSON content-type) keep working when no token is set.
+
 ## 📁 Layout
 
 | Path | What it is |
@@ -149,8 +163,8 @@ Endpoints, event shapes and every environment variable are in [gateway/README.md
 Two suites, both run in CI:
 
 ```sh
-node --test "magpie-doubao/test/"*.test.mjs   # plugin, 292
-node --test "gateway/test/"*.test.mjs         # gateway, 31
+node --test "magpie-doubao/test/"*.test.mjs   # plugin, 378
+node --test "gateway/test/"*.test.mjs         # gateway, 59
 ```
 
 ## 🚢 Publishing
@@ -166,7 +180,7 @@ Pushing to `main` publishes automatically (`.github/workflows/publish.yml`). A r
 
 **The pipeline**, once the gate says publish:
 
-1. both suites — plugin (292) and gateway (31); any failure aborts before anything is published;
+1. both suites — plugin (378) and gateway (59); any failure aborts before anything is published;
 2. `npm pack --dry-run --json` and a check that the tarball matches `files` exactly — nothing missing, nothing from `test/` or `assets/` sneaking in;
 3. `npm publish` to npmjs;
 4. repack as `@<owner>/magpie-doubao` for the repo's Packages tab.
