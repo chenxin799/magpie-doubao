@@ -138,7 +138,9 @@ export function createGateway({ store, load, account, models }) {
       }
       if (req.method === 'POST' && url.pathname === '/v1/tasks') {
         if (!contentTypeIsJson(req)) return sendJson(res, 415, { error: { message: 'content-type must be application/json', type: 'unsupported_media_type' } })
-        const task = await store.submit(taskRequest(await readBody(req)))
+        // Idempotency-Key：重试同一个提交不该再跑一遍任务（见 TaskStore.submit）。
+        const key = req.headers['idempotency-key']
+        const task = await store.submit(taskRequest(await readBody(req)), { idempotencyKey: typeof key === 'string' && key ? key.trim() : undefined })
         return sendJson(res, 202, task)
       }
       const streamMatch = /^\/v1\/tasks\/([0-9a-f-]+)\/stream$/.exec(url.pathname)
@@ -184,8 +186,9 @@ export function createGateway({ store, load, account, models }) {
     } catch (error) {
       // 透传上游的状态码与错误体：插件的 400 incompatible_task_mode 这类
       // 明确结论不能被压成 502 gateway request failed，否则调用方只能猜。
+      // 409 / 429 没有自带 code 时保留运行时语义：幂等键冲突 / 队列满。
       const status = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599 ? error.status : 502
-      const code = error?.code || (status === 413 ? 'body_too_large' : status === 400 ? 'invalid_request' : 'gateway_error')
+      const code = error?.code || (status === 413 ? 'body_too_large' : status === 400 ? 'invalid_request' : status === 409 ? 'idempotency_conflict' : status === 429 ? 'queue_full' : 'gateway_error')
       const message = error?.message || 'gateway request failed'
       console.error(`[gateway] request failed: ${message}`)
       if (!res.headersSent) sendJson(res, status, { error: { message, type: error?.type || code, code, ...(error?.field && { field: error.field }) } })
